@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Login - DevOps Pipeline Dashboard</title>
+    <!-- Google Fonts Inter -->
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" th:href="@{/css/styles.css}">
+</head>
+<body class="auth-body">
+    <div class="auth-glow-1"></div>
+    <div class="auth-glow-2"></div>
+    
+    <div class="auth-container">
+        <div class="auth-card">
+            <div class="auth-header">
+                <div class="logo-icon">🚀</div>
+                <h2>DevOps Dashboard</h2>
+                <p>Centralized CI/CD & Kubernetes Control Center</p>
+            </div>
+
+            <!-- Messages -->
+            <div class="alert alert-danger" th:if="${errorMessage}" th:text="${errorMessage}"></div>
+            <div class="alert alert-info" th:if="${logoutMessage}" th:text="${logoutMessage}"></div>
+            <div class="alert alert-success" th:if="${successMessage}" th:text="${successMessage}"></div>
+
+            <form th:action="@{/login}" method="post" class="auth-form">
+                <div class="form-group">
+                    <label for="email">Email Address</label>
+                    <div class="input-wrapper">
+                        <span class="input-icon">✉️</span>
+                        <input type="email" id="email" name="email" required placeholder="name@company.com" autocomplete="email">
+                    </div>
+                </div>
+
+                <div class="form-group">
+                    <label for="password">Password</label>
+                    <div class="input-wrapper">
+                        <span class="input-icon">🔒</span>
+                        <input type="password" id="password" name="password" required placeholder="••••••••" autocomplete="current-password">
+                    </div>
+                </div>
+
+                <button type="submit" class="btn btn-primary btn-block">Sign In</button>
+            </form>
+
+            <div class="auth-footer">
+                <p>New to the platform? <a th:href="@{/register}">Create an account</a></p>
+                <div class="demo-credentials">
+                    <p><strong>Demo Access:</strong></p>
+                    <p>Admin: <code>admin@devops.com</code> / <code>admin123</code></p>
+                    <p>Dev: <code>dev@devops.com</code> / <code>dev123</code></p>
+                </div>
+            </div>
+        </div>
+    </div>
+</body>
+</html>

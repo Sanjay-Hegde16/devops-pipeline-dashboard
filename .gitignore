@@ -1,0 +1,27 @@
+# Target directory (Maven builds)
+target/
+
+# Portable Maven installation (from local download)
+/apache-maven-3.9.8/
+
+# IDE configurations
+.idea/
+*.iml
+.vscode/
+.settings/
+.classpath
+.project
+.DS_Store
+
+# Logs
+*.log
+
+# Databases & runtime data
+*.mv.db
+*.trace.db
+mysql-data/
+
+# OS specific files
+Thumbs.db
+ehthumbs.db
+Desktop.ini

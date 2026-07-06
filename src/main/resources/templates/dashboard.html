@@ -1,0 +1,509 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org" xmlns:sec="http://www.thymeleaf.org/extras/spring-security">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>DevOps Pipeline Dashboard</title>
+    <!-- Google Fonts Inter & JetBrains Mono -->
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+    <link rel="stylesheet" th:href="@{/css/styles.css}">
+</head>
+<body class="dashboard-body">
+    <!-- Main Wrapper -->
+    <div class="dashboard-wrapper">
+        
+        <!-- Sidebar Navigation -->
+        <aside class="sidebar">
+            <div class="sidebar-brand">
+                <span class="brand-icon">🚀</span>
+                <span class="brand-text">DevOps Dashboard</span>
+            </div>
+            
+            <!-- User Status Panel -->
+            <div class="user-panel">
+                <div class="user-avatar" th:text="${#strings.substring(currentUser.name, 0, 1)}">U</div>
+                <div class="user-info">
+                    <div class="user-name" th:text="${currentUser.name}">John Doe</div>
+                    <div class="user-role">
+                        <span class="role-badge" th:classappend="${currentUser.role == 'ROLE_ADMIN' ? 'role-admin' : 'role-dev'}" 
+                              th:text="${currentUser.role == 'ROLE_ADMIN' ? 'Admin' : 'Developer'}">Developer</span>
+                    </div>
+                </div>
+            </div>
+            
+            <!-- Nav Menu -->
+            <nav class="sidebar-nav">
+                <ul>
+                    <li class="nav-item active" data-tab="overview">
+                        <a href="#overview">
+                            <span class="nav-icon">📊</span>
+                            <span class="nav-label">Overview</span>
+                        </a>
+                    </li>
+                    <li class="nav-item" data-tab="pipelines">
+                        <a href="#pipelines">
+                            <span class="nav-icon">⚙️</span>
+                            <span class="nav-label">Pipelines</span>
+                        </a>
+                    </li>
+                    <li class="nav-item" data-tab="deployments">
+                        <a href="#deployments">
+                            <span class="nav-icon">☸️</span>
+                            <span class="nav-label">K8s Status</span>
+                        </a>
+                    </li>
+                    <li class="nav-item" data-tab="docker">
+                        <a href="#docker">
+                            <span class="nav-icon">🐳</span>
+                            <span class="nav-label">Docker Images</span>
+                        </a>
+                    </li>
+                    <li class="nav-item" data-tab="alerts">
+                        <a href="#alerts">
+                            <span class="nav-icon">⚠️</span>
+                            <span class="nav-label">Alerts Center</span>
+                            <span class="badge badge-danger alert-count-badge" th:if="${#lists.size(alerts) > 0}" th:text="${#lists.size(alerts)}">2</span>
+                        </a>
+                    </li>
+                    <li class="nav-item" data-tab="timeline">
+                        <a href="#timeline">
+                            <span class="nav-icon">📅</span>
+                            <span class="nav-label">Timeline</span>
+                        </a>
+                    </li>
+                </ul>
+            </nav>
+            
+            <!-- Logout Button -->
+            <div class="sidebar-footer">
+                <form th:action="@{/logout}" method="post">
+                    <button type="submit" class="btn btn-logout btn-block">
+                        <span class="logout-icon">🚪</span> Sign Out
+                    </button>
+                </form>
+            </div>
+        </aside>
+        
+        <!-- Main Content Area -->
+        <main class="main-content">
+            
+            <!-- Dashboard Header -->
+            <header class="content-header">
+                <div class="header-title-container">
+                    <h1 id="page-title">Dashboard Overview</h1>
+                    <p class="subtitle">Real-time status of CI/CD and deployment environments</p>
+                </div>
+                
+                <div class="header-actions">
+                    <!-- Status Indicators -->
+                    <div class="status-indicator-group">
+                        <div class="status-indicator tooltip" data-tooltip="Jenkins: Connected">
+                            <span class="status-dot online"></span>
+                            <span class="status-label">Jenkins</span>
+                        </div>
+                        <div class="status-indicator tooltip" data-tooltip="Docker Hub: Connected">
+                            <span class="status-dot online"></span>
+                            <span class="status-label">Registry</span>
+                        </div>
+                        <div class="status-indicator tooltip" data-tooltip="Kubernetes: Connected">
+                            <span class="status-dot online"></span>
+                            <span class="status-label">K8s Cluster</span>
+                        </div>
+                    </div>
+                </div>
+            </header>
+            
+            <!-- Scrollable Page Wrapper -->
+            <div class="content-body">
+                
+                <!-- TAB 1: OVERVIEW -->
+                <section id="tab-overview" class="tab-pane active">
+                    <!-- Metrics Row -->
+                    <div class="metrics-grid">
+                        <div class="metric-card glass-panel">
+                            <div class="metric-header">
+                                <span class="metric-title">Build Success Rate</span>
+                                <span class="metric-icon success">📈</span>
+                            </div>
+                            <div class="metric-value-container">
+                                <h3 id="stat-success-rate" th:text="${stats.successRate + '%'}">93.8%</h3>
+                                <p class="metric-desc">Percentage of successful builds</p>
+                            </div>
+                            <div class="metric-progress-bar">
+                                <div id="stat-progress-bar" class="progress-fill success" th:style="'width: ' + ${stats.successRate} + '%'"></div>
+                            </div>
+                        </div>
+                        
+                        <div class="metric-card glass-panel">
+                            <div class="metric-header">
+                                <span class="metric-title">Today's Builds</span>
+                                <span class="metric-icon info">🔄</span>
+                            </div>
+                            <div class="build-breakdown">
+                                <div class="breakdown-item">
+                                    <span class="breakdown-num success" id="stat-success-builds" th:text="${stats.successBuilds}">15</span>
+                                    <span class="breakdown-label">Success</span>
+                                </div>
+                                <div class="breakdown-item">
+                                    <span class="breakdown-num danger" id="stat-failed-builds" th:text="${stats.failedBuilds}">2</span>
+                                    <span class="breakdown-label">Failed</span>
+                                </div>
+                                <div class="breakdown-item">
+                                    <span class="breakdown-num warning pulsing" id="stat-running-builds" th:text="${stats.runningBuilds}">1</span>
+                                    <span class="breakdown-label">Running</span>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="metric-card glass-panel">
+                            <div class="metric-header">
+                                <span class="metric-title">Kubernetes Pods</span>
+                                <span class="metric-icon primary">☸️</span>
+                            </div>
+                            <div class="build-breakdown">
+                                <div class="breakdown-item">
+                                    <span class="breakdown-num success" id="stat-running-pods" th:text="${stats.runningPods}">6</span>
+                                    <span class="breakdown-label">Running</span>
+                                </div>
+                                <div class="breakdown-item">
+                                    <span class="breakdown-num danger" id="stat-failed-pods" th:text="${stats.failedPods}">2</span>
+                                    <span class="breakdown-label">Failed</span>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="metric-card glass-panel">
+                            <div class="metric-header">
+                                <span class="metric-title">Registry Images</span>
+                                <span class="metric-icon registry">🐳</span>
+                            </div>
+                            <div class="metric-value-container">
+                                <h3 id="stat-total-images" th:text="${stats.totalImages}">8</h3>
+                                <p class="metric-desc">Total docker images stored</p>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Layout: Left Column (K8s Deployments Overview), Right Column (Alerts Panel) -->
+                    <div class="dashboard-layout-columns">
+                        <!-- Left Column: Deployment List -->
+                        <div class="col-main glass-panel">
+                            <div class="card-header">
+                                <h3>Active Deployments</h3>
+                                <span class="badge" th:text="${#lists.size(deployments) + ' total'}">4 total</span>
+                            </div>
+                            <div class="table-container">
+                                <table class="custom-table">
+                                    <thead>
+                                        <tr>
+                                            <th>Application</th>
+                                            <th>Namespace</th>
+                                            <th>Replicas</th>
+                                            <th>Status</th>
+                                            <th>Version</th>
+                                            <th>Actions</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody id="overview-deployments-tbody">
+                                        <tr th:each="dep : ${deployments}">
+                                            <td>
+                                                <div class="app-info">
+                                                    <span class="app-icon">📦</span>
+                                                    <span class="app-name" th:text="${dep.application}">employee-service</span>
+                                                </div>
+                                            </td>
+                                            <td th:text="${dep.namespace}">production</td>
+                                            <td>
+                                                <span class="replica-count" th:text="${dep.availableReplicas + ' / ' + dep.replicas}">3 / 3</span>
+                                            </td>
+                                            <td>
+                                                <span class="status-tag" 
+                                                      th:classappend="${dep.status == 'RUNNING' ? 'status-success' : (dep.status == 'ROLLING_UPDATE' ? 'status-warning' : 'status-danger')}"
+                                                      th:text="${dep.status}">RUNNING</span>
+                                            </td>
+                                            <td><code th:text="${dep.version}">v2.0</code></td>
+                                            <td>
+                                                <button class="btn btn-sm btn-outline view-logs-trigger" th:data-id="${dep.id}" th:data-name="${dep.application}">Logs</button>
+                                            </td>
+                                        </tr>
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+
+                        <!-- Right Column: Alert Panel -->
+                        <div class="col-side glass-panel">
+                            <div class="card-header">
+                                <h3>Active Alerts</h3>
+                                <a href="#alerts" class="view-all-link">View Center</a>
+                            </div>
+                            <div class="alert-list-compact" id="overview-alerts-list">
+                                <div class="alert-card-compact" th:each="alert : ${alerts}" th:data-alert-id="${alert.id}">
+                                    <div class="alert-indicator" th:classappend="${alert.severity == 'CRITICAL' ? 'severity-critical' : 'severity-warning'}"></div>
+                                    <div class="alert-compact-content">
+                                        <div class="alert-compact-msg" th:text="${alert.message}">Pod payment-service-bc99d-crash in CrashLoopBackOff</div>
+                                        <div class="alert-compact-time" th:text="${#temporals.format(alert.createdAt, 'HH:mm - dd MMM')}">12:20 - 06 Jul</div>
+                                    </div>
+                                    <!-- Only Admin can resolve alerts directly -->
+                                    <div sec:authorize="hasRole('ADMIN')" class="alert-compact-actions">
+                                        <button class="btn-resolve-alert" th:onclick="'resolveAlert(' + ${alert.id} + ', this)'">Resolve</button>
+                                    </div>
+                                </div>
+                                <div class="empty-state" th:if="${#lists.isEmpty(alerts)}">
+                                    <span class="empty-icon">✅</span>
+                                    <p>No active alerts. Systems operational!</p>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- TAB 2: PIPELINES -->
+                <section id="tab-pipelines" class="tab-pane">
+                    <div class="glass-panel">
+                        <div class="card-header">
+                            <h3>Jenkins Build History</h3>
+                        </div>
+                        <div class="table-container">
+                            <table class="custom-table">
+                                <thead>
+                                    <tr>
+                                        <th>Build</th>
+                                        <th>Pipeline Name</th>
+                                        <th>Branch</th>
+                                        <th>Status</th>
+                                        <th>Duration</th>
+                                        <th>Triggered By</th>
+                                        <th>Timestamp</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    <tr th:each="p : ${pipelines}">
+                                        <td>
+                                            <span class="build-number" th:text="'#' + ${p.buildNumber}">#103</span>
+                                        </td>
+                                        <td class="bold" th:text="${p.pipelineName}">employee-service-pipeline</td>
+                                        <td><code th:text="${p.branch}">main</code></td>
+                                        <td>
+                                            <span class="status-tag" 
+                                                  th:classappend="${p.status == 'SUCCESS' ? 'status-success' : (p.status == 'RUNNING' ? 'status-info' : 'status-danger')}">
+                                                <span class="pulsing-dot" th:if="${p.status == 'RUNNING'}"></span>
+                                                <span th:text="${p.status}">SUCCESS</span>
+                                            </span>
+                                        </td>
+                                        <td th:text="${p.duration >= 60 ? (p.duration / 60) + 'm ' + (p.duration % 60) + 's' : p.duration + 's'}">3m 10s</td>
+                                        <td th:text="${p.triggeredBy}">git_push</td>
+                                        <td th:text="${#temporals.format(p.timestamp, 'yyyy-MM-dd HH:mm:ss')}">2026-07-06 12:28:10</td>
+                                    </tr>
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- TAB 3: K8S DEPLOYMENTS & PODS -->
+                <section id="tab-deployments" class="tab-pane">
+                    <!-- Deployments Status Cards -->
+                    <div class="deployments-grid">
+                        <div class="dep-card glass-panel" th:each="dep : ${deployments}">
+                            <div class="dep-card-header">
+                                <div>
+                                    <h4 th:text="${dep.application}">employee-service</h4>
+                                    <span class="dep-namespace" th:text="'namespace: ' + ${dep.namespace}">namespace: production</span>
+                                </div>
+                                <span class="status-tag" 
+                                      th:classappend="${dep.status == 'RUNNING' ? 'status-success' : (dep.status == 'ROLLING_UPDATE' ? 'status-warning' : 'status-danger')}"
+                                      th:text="${dep.status}">RUNNING</span>
+                            </div>
+                            
+                            <div class="dep-card-metrics">
+                                <div class="dep-metric">
+                                    <span class="dep-metric-val" th:text="${dep.availableReplicas + ' / ' + dep.replicas}">3 / 3</span>
+                                    <span class="dep-metric-label">Pods Available</span>
+                                </div>
+                                <div class="dep-metric">
+                                    <span class="dep-metric-val" th:text="${dep.version}">v2.0</span>
+                                    <span class="dep-metric-label">Image Tag</span>
+                                </div>
+                            </div>
+                            
+                            <div class="dep-card-actions">
+                                <button class="btn btn-sm btn-primary view-pods-btn" th:data-id="${dep.id}" th:data-name="${dep.application}">Pods Status</button>
+                                <button class="btn btn-sm btn-outline view-logs-trigger" th:data-id="${dep.id}" th:data-name="${dep.application}">View Logs</button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Pod Details Section (Toggled dynamically by clicking "Pods Status") -->
+                    <div id="pod-details-container" class="glass-panel pod-details-panel hide">
+                        <div class="card-header">
+                            <div>
+                                <h3 id="pod-details-title">Pods for employee-service</h3>
+                                <p class="subtitle">Detailed live resource utilization and statuses</p>
+                            </div>
+                            <button class="btn btn-sm btn-outline" id="close-pods-btn">Close Details</button>
+                        </div>
+                        <div class="table-container">
+                            <table class="custom-table">
+                                <thead>
+                                    <tr>
+                                        <th>Pod Name</th>
+                                        <th>Namespace</th>
+                                        <th>Node</th>
+                                        <th>Restarts</th>
+                                        <th>Status</th>
+                                        <th>CPU Usage</th>
+                                        <th>Memory Usage</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="pods-details-tbody">
+                                    <!-- Populated dynamically via JS -->
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- TAB 4: DOCKER IMAGES -->
+                <section id="tab-docker" class="tab-pane">
+                    <div class="glass-panel">
+                        <div class="card-header">
+                            <h3>Docker Hub Registry</h3>
+                            <span class="subtitle">Published repositories and tags</span>
+                        </div>
+                        <div class="table-container">
+                            <table class="custom-table">
+                                <thead>
+                                    <tr>
+                                        <th>Repository</th>
+                                        <th>Latest Tag</th>
+                                        <th>Image Size</th>
+                                        <th>Push Time</th>
+                                        <th>Previous Versions</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    <!-- We group by repository name for nice layout, but Thymeleaf can list them sequentially -->
+                                    <tr th:each="img : ${images}">
+                                        <td>
+                                            <div class="docker-repo">
+                                                <span class="docker-icon">🐳</span>
+                                                <div>
+                                                    <span class="repo-name" th:text="'library/' + ${img.imageName}">library/employee-service</span>
+                                                </div>
+                                            </div>
+                                        </td>
+                                        <td>
+                                            <span class="tag-label" th:text="${img.tag}">v2.0</span>
+                                        </td>
+                                        <td th:text="${img.size}">145MB</td>
+                                        <td th:text="${#temporals.format(img.createdAt, 'yyyy-MM-dd HH:mm:ss')}">2026-07-06 12:23:00</td>
+                                        <td>
+                                            <!-- Render fallback static previous tags based on image name -->
+                                            <div class="previous-tags" th:if="${img.imageName == 'employee-service'}">
+                                                <span class="tag-label secondary">v1.1</span>
+                                                <span class="tag-label secondary">v1.0</span>
+                                            </div>
+                                            <div class="previous-tags" th:if="${img.imageName == 'auth-service'}">
+                                                <span class="tag-label secondary">v1.1</span>
+                                                <span class="tag-label secondary">v1.0</span>
+                                            </div>
+                                            <div class="previous-tags" th:if="${img.imageName != 'employee-service' && img.imageName != 'auth-service'}">
+                                                <span class="text-muted">—</span>
+                                            </div>
+                                        </td>
+                                    </tr>
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- TAB 5: ALERTS CENTER -->
+                <section id="tab-alerts" class="tab-pane">
+                    <div class="glass-panel">
+                        <div class="card-header">
+                            <h3>Systems Alerts Center</h3>
+                            <p class="subtitle">Historical and active exceptions inside deployments and pipelines</p>
+                        </div>
+                        <div class="alerts-grid-full" id="alerts-full-list">
+                            <!-- Populated with all alerts (resolved and unresolved) -->
+                            <div class="alert-card-full" th:each="alert : ${alerts}" th:data-alert-id="${alert.id}">
+                                <div class="alert-status-indicator" th:classappend="${alert.severity == 'CRITICAL' ? 'severity-critical' : 'severity-warning'}"></div>
+                                <div class="alert-full-content">
+                                    <div class="alert-meta">
+                                        <span class="severity-badge" th:classappend="${alert.severity == 'CRITICAL' ? 'badge-danger' : 'badge-warning'}" th:text="${alert.severity}">CRITICAL</span>
+                                        <span class="alert-timestamp" th:text="${#temporals.format(alert.createdAt, 'yyyy-MM-dd HH:mm:ss')}">2026-07-06 12:20:10</span>
+                                    </div>
+                                    <h4 class="alert-msg-title" th:text="${alert.message}">Pod payment-service-bc99d-crash is in CrashLoopBackOff</h4>
+                                </div>
+                                <div class="alert-full-actions">
+                                    <!-- Only Admin can resolve -->
+                                    <button sec:authorize="hasRole('ADMIN')" class="btn btn-sm btn-primary" th:onclick="'resolveAlert(' + ${alert.id} + ', this)'">Resolve Alert</button>
+                                    <span sec:authorize="!hasRole('ADMIN')" class="text-unresolved">⚠️ Unresolved</span>
+                                </div>
+                            </div>
+                            <!-- If resolved alerts are loaded or no alerts exist -->
+                            <div class="empty-state" th:if="${#lists.isEmpty(alerts)}">
+                                <span class="empty-icon">✅</span>
+                                <h3>All Systems Nominal</h3>
+                                <p>No active anomalies detected in clusters or builds.</p>
+                            </div>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- TAB 6: TIMELINE -->
+                <section id="tab-timeline" class="tab-pane">
+                    <div class="glass-panel">
+                        <div class="card-header">
+                            <h3>Deployment Pipeline Events</h3>
+                            <p class="subtitle">Chronological progression trace of builds and cluster updates</p>
+                        </div>
+                        <div class="timeline-container">
+                            <div class="timeline">
+                                <div class="timeline-item" th:each="event : ${timeline}">
+                                    <div class="timeline-badge"></div>
+                                    <div class="timeline-content">
+                                        <div class="timeline-header">
+                                            <span class="timeline-time" th:text="${event.timeText}">10:00 AM</span>
+                                            <span class="timeline-date" th:text="${#temporals.format(event.timestamp, 'dd MMM yyyy')}">06 Jul 2026</span>
+                                        </div>
+                                        <p class="timeline-text" th:text="${event.eventDescription}">Build Successful: #103</p>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </section>
+                
+            </div>
+        </main>
+    </div>
+
+    <!-- TERMINAL-STYLE LOG MODAL -->
+    <div id="logs-modal" class="modal-overlay hide">
+        <div class="modal-card logs-modal-card">
+            <div class="modal-header logs-modal-header">
+                <div class="modal-header-left">
+                    <span class="terminal-dot red"></span>
+                    <span class="terminal-dot yellow"></span>
+                    <span class="terminal-dot green"></span>
+                    <h3 id="logs-modal-title" class="terminal-title">Console Output: employee-service</h3>
+                </div>
+                <button class="close-modal-btn" id="close-logs-modal-btn">&times;</button>
+            </div>
+            <div class="modal-body logs-modal-body">
+                <pre class="terminal-output"><code id="logs-terminal-code">Fetching logs stream...</code></pre>
+            </div>
+            <div class="modal-footer logs-modal-footer">
+                <button class="btn btn-sm btn-outline" id="copy-logs-btn">Copy Output</button>
+                <button class="btn btn-sm btn-primary" id="close-logs-modal-btn-2">Close Console</button>
+            </div>
+        </div>
+    </div>
+    
+    <!-- Script file -->
+    <script th:src="@{/js/dashboard.js}"></script>
+</body>
+</html>
