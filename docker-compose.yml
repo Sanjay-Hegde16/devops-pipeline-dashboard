@@ -7,6 +7,8 @@ services:
     restart: always
     environment:
       MYSQL_DATABASE: ${MYSQL_DATABASE:-devops_dashboard}
+      MYSQL_USER: ${MYSQL_USER:-springuser}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-Password@123}
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-rootpassword}
     ports:
       - "3306:3306"
@@ -33,8 +35,8 @@ services:
     environment:
       SPRING_PROFILES_ACTIVE: mysql
       SPRING_DATASOURCE_URL: jdbc:mysql://mysql-db:3306/${MYSQL_DATABASE:-devops_dashboard}?createDatabaseIfNotExist=true&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
-      SPRING_DATASOURCE_USERNAME: root
-      SPRING_DATASOURCE_PASSWORD: ${MYSQL_ROOT_PASSWORD:-rootpassword}
+      SPRING_DATASOURCE_USERNAME: ${MYSQL_USER:-springuser}
+      SPRING_DATASOURCE_PASSWORD: ${MYSQL_PASSWORD:-Password@123}
       
       # Integration variables mapped from .env
       JENKINS_URL: ${JENKINS_URL:-}
