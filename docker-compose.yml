@@ -6,8 +6,8 @@ services:
     container_name: devops-mysql
     restart: always
     environment:
-      MYSQL_DATABASE: devops_dashboard
-      MYSQL_ROOT_PASSWORD: rootpassword
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-devops_dashboard}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-rootpassword}
     ports:
       - "3306:3306"
     volumes:
@@ -15,13 +15,14 @@ services:
     networks:
       - devops-network
     healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-prootpassword"]
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-p${MYSQL_ROOT_PASSWORD:-rootpassword}"]
       timeout: 5s
       retries: 5
       interval: 5s
 
   dashboard-app:
     build: .
+    image: ${DOCKER_USERNAME:-library}/${DOCKER_REPOSITORY:-devops-dashboard}:latest
     container_name: devops-dashboard
     restart: always
     ports:
@@ -31,9 +32,21 @@ services:
         condition: service_healthy
     environment:
       SPRING_PROFILES_ACTIVE: mysql
-      SPRING_DATASOURCE_URL: jdbc:mysql://mysql-db:3306/devops_dashboard?createDatabaseIfNotExist=true&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql-db:3306/${MYSQL_DATABASE:-devops_dashboard}?createDatabaseIfNotExist=true&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
       SPRING_DATASOURCE_USERNAME: root
-      SPRING_DATASOURCE_PASSWORD: rootpassword
+      SPRING_DATASOURCE_PASSWORD: ${MYSQL_ROOT_PASSWORD:-rootpassword}
+      
+      # Integration variables mapped from .env
+      JENKINS_URL: ${JENKINS_URL:-}
+      JENKINS_USERNAME: ${JENKINS_USERNAME:-}
+      JENKINS_TOKEN: ${JENKINS_TOKEN:-}
+      JENKINS_JOB: ${JENKINS_JOB:-}
+      
+      DOCKER_USERNAME: ${DOCKER_USERNAME:-}
+      DOCKER_REPOSITORY: ${DOCKER_REPOSITORY:-}
+      
+      K8S_ENABLED: ${K8S_ENABLED:-false}
+      K8S_NAMESPACE: ${K8S_NAMESPACE:-devops}
     networks:
       - devops-network
 

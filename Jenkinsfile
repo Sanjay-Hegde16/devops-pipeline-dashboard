@@ -2,9 +2,10 @@ pipeline {
     agent any
 
     environment {
-        DOCKER_HUB_REPO = 'your-dockerhub-username/devops-dashboard'
-        DOCKER_REGISTRY_CREDENTIALS_ID = 'docker-hub-credentials'
-        KUBECONFIG_CREDENTIALS_ID = 'k8s-kubeconfig'
+        // Reads from Jenkins job properties, falling back to your default repository
+        DOCKER_HUB_REPO = "${env.DOCKER_HUB_REPO ?: 'Sanjay-Hegde16/devops-pipeline-dashboard'}"
+        DOCKER_REGISTRY_CREDENTIALS_ID = "${env.DOCKER_REGISTRY_CREDENTIALS_ID ?: 'docker-hub-credentials'}"
+        KUBECONFIG_CREDENTIALS_ID = "${env.KUBECONFIG_CREDENTIALS_ID ?: 'k8s-kubeconfig'}"
         APP_PORT = '8085'
     }
 
