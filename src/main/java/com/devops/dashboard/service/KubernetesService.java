@@ -1,236 +1,630 @@
 package com.devops.dashboard.service;
 
+import com.devops.dashboard.k8s.K8sQuantity;
+import com.devops.dashboard.k8s.KubeConnection;
+import com.devops.dashboard.k8s.KubeConnectionFactory;
 import com.devops.dashboard.model.Deployment;
 import com.devops.dashboard.model.Pod;
+import com.devops.dashboard.model.dto.ClusterEvent;
+import com.devops.dashboard.model.dto.ClusterInfo;
+import com.devops.dashboard.model.dto.NodeInfo;
+import jakarta.annotation.PostConstruct;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.http.*;
+import org.springframework.http.HttpEntity;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestTemplate;
+import org.springframework.web.util.UriUtils;
 
-import javax.net.ssl.SSLContext;
-import javax.net.ssl.TrustManager;
-import javax.net.ssl.X509TrustManager;
-import java.io.IOException;
 import java.net.http.HttpClient;
-import java.nio.file.Files;
-import java.nio.file.Paths;
-import java.security.cert.X509Certificate;
-import java.util.*;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
+/**
+ * Reads live state from any reachable Kubernetes cluster.
+ *
+ * <p>The connection is resolved once at startup (in-cluster service account,
+ * kubeconfig, or an explicit API URL and token). Every read is cached for a few
+ * seconds so a browser refreshing every 10 seconds does not hammer the API
+ * server.</p>
+ */
 @Service
 public class KubernetesService {
 
-    @Value("${k8s.enabled:false}")
-    private boolean enabled;
+    private static final Logger log = LoggerFactory.getLogger(KubernetesService.class);
 
-    @Value("${k8s.namespace:devops}")
-    private String namespace;
+    private final KubeConnectionFactory connectionFactory;
 
-    private static final String K8S_API_URL = "https://kubernetes.default.svc";
-    private static final String SERVICE_ACCOUNT_TOKEN_PATH = "/var/run/secrets/kubernetes.io/serviceaccount/token";
-    private static final String SERVICE_ACCOUNT_NS_PATH = "/var/run/secrets/kubernetes.io/serviceaccount/namespace";
+    @Value("${k8s.cache-ttl-seconds:5}")
+    private long cacheTtlSeconds;
 
-    private final RestTemplate restTemplate;
-    private String token;
+    @Value("${k8s.request-timeout-seconds:8}")
+    private long requestTimeoutSeconds;
 
-    public KubernetesService() {
-        this.restTemplate = createTrustAllRestTemplate();
-        initToken();
+    @Value("${k8s.log-tail-lines:400}")
+    private int logTailLines;
+
+    private KubeConnection connection;
+    private RestTemplate restTemplate;
+    private final Map<String, CacheEntry> cache = new ConcurrentHashMap<>();
+    private volatile boolean metricsAvailable;
+
+    public KubernetesService(KubeConnectionFactory connectionFactory) {
+        this.connectionFactory = connectionFactory;
     }
 
-    private void initToken() {
-        try {
-            if (Files.exists(Paths.get(SERVICE_ACCOUNT_TOKEN_PATH))) {
-                this.token = new String(Files.readAllBytes(Paths.get(SERVICE_ACCOUNT_TOKEN_PATH))).trim();
-                this.enabled = true;
+    @PostConstruct
+    void connect() {
+        this.connection = connectionFactory.create();
+        if (connection.isConnected()) {
+            HttpClient.Builder builder = HttpClient.newBuilder()
+                    .connectTimeout(Duration.ofSeconds(requestTimeoutSeconds));
+            if (connection.getSslContext() != null) {
+                builder.sslContext(connection.getSslContext());
             }
-            if (Files.exists(Paths.get(SERVICE_ACCOUNT_NS_PATH))) {
-                this.namespace = new String(Files.readAllBytes(Paths.get(SERVICE_ACCOUNT_NS_PATH))).trim();
-            }
-        } catch (IOException e) {
-            System.err.println("Failed to read Kubernetes service account credentials: " + e.getMessage());
+            this.restTemplate = new RestTemplate(new JdkClientHttpRequestFactory(builder.build()));
+            log.info("Kubernetes connection ready [{}] {} namespace={} ({})",
+                    connection.getMode(), connection.getApiUrl(), connection.getNamespace(), connection.getSource());
+        } else {
+            log.info("Kubernetes integration inactive: {}", connection.getError());
         }
     }
 
-    private RestTemplate createTrustAllRestTemplate() {
-        try {
-            TrustManager[] trustAllCerts = new TrustManager[]{
-                new X509TrustManager() {
-                    public X509Certificate[] getAcceptedIssuers() { return null; }
-                    public void checkClientTrusted(X509Certificate[] certs, String authType) {}
-                    public void checkServerTrusted(X509Certificate[] certs, String authType) {}
-                }
-            };
-
-            SSLContext sslContext = SSLContext.getInstance("TLS");
-            sslContext.init(null, trustAllCerts, new java.security.SecureRandom());
-
-            HttpClient httpClient = HttpClient.newBuilder()
-                    .sslContext(sslContext)
-                    .build();
-
-            return new RestTemplate(new JdkClientHttpRequestFactory(httpClient));
-        } catch (Exception e) {
-            System.err.println("Failed to build SSL-bypass RestTemplate: " + e.getMessage());
-            return new RestTemplate();
-        }
+    public boolean isConnected() {
+        return connection != null && connection.isConnected();
     }
 
-    private HttpHeaders getHeaders() {
-        HttpHeaders headers = new HttpHeaders();
-        headers.setBearerAuth(token != null ? token : "");
-        headers.setAccept(Collections.singletonList(MediaType.APPLICATION_JSON));
-        return headers;
+    public String getDefaultNamespace() {
+        return connection == null || connection.getNamespace() == null ? "default" : connection.getNamespace();
+    }
+
+    public String getConnectionError() {
+        return connection == null ? null : connection.getError();
+    }
+
+    // ------------------------------------------------------------------
+    // cluster overview
+    // ------------------------------------------------------------------
+
+    public ClusterInfo getClusterInfo() {
+        ClusterInfo info = new ClusterInfo();
+        if (!isConnected()) {
+            info.setConnected(false);
+            info.setError(getConnectionError());
+            return info;
+        }
+
+        info.setConnected(true);
+        info.setMode(connection.getMode().name());
+        info.setServer(connection.getApiUrl());
+        info.setNamespace(getDefaultNamespace());
+        info.setSource(connection.getSource());
+
+        Map<String, Object> version = cached("version", () -> get("/version"));
+        if (version != null) {
+            info.setVersion(String.valueOf(version.get("gitVersion")));
+        }
+
+        List<NodeInfo> nodes = getNodes();
+        info.setNodeCount(nodes.size());
+        info.setReadyNodes((int) nodes.stream().filter(n -> "Ready".equalsIgnoreCase(n.getStatus())).count());
+        info.setNamespaces(getNamespaces());
+        info.setMetricsAvailable(metricsAvailable);
+
+        if (version == null && nodes.isEmpty()) {
+            info.setConnected(false);
+            info.setError("The API server at " + connection.getApiUrl() + " could not be reached, "
+                    + "or the credentials are not allowed to read it.");
+        }
+        return info;
     }
 
     @SuppressWarnings("unchecked")
-    public List<Deployment> getDeployments() {
-        if (!enabled || token == null) {
+    public List<String> getNamespaces() {
+        if (!isConnected()) {
             return Collections.emptyList();
         }
-
-        try {
-            String url = String.format("%s/apis/apps/v1/namespaces/%s/deployments", K8S_API_URL, namespace);
-            HttpEntity<String> entity = new HttpEntity<>(getHeaders());
-
-            ResponseEntity<Map> response = restTemplate.exchange(url, HttpMethod.GET, entity, Map.class);
-            if (response.getStatusCode().is2xxSuccessful() && response.getBody() != null) {
-                List<Map<String, Object>> items = (List<Map<String, Object>>) response.getBody().get("items");
-                List<Deployment> deployments = new ArrayList<>();
-
-                if (items != null) {
-                    long idCounter = 1L;
-                    for (Map<String, Object> item : items) {
-                        Map<String, Object> metadata = (Map<String, Object>) item.get("metadata");
-                        Map<String, Object> spec = (Map<String, Object>) item.get("spec");
-                        Map<String, Object> status = (Map<String, Object>) item.get("status");
-
-                        Deployment d = new Deployment();
-                        d.setId(idCounter++);
-                        d.setApplication((String) metadata.get("name"));
-                        d.setNamespace(namespace);
-
-                        Integer specReplicas = spec.get("replicas") != null ? ((Number) spec.get("replicas")).intValue() : 0;
-                        d.setReplicas(specReplicas);
-
-                        Integer readyReplicas = status.get("readyReplicas") != null ? ((Number) status.get("readyReplicas")).intValue() : 0;
-                        d.setAvailableReplicas(readyReplicas);
-
-                        Integer updatedReplicas = status.get("updatedReplicas") != null ? ((Number) status.get("updatedReplicas")).intValue() : 0;
-                        d.setUpdatedReplicas(updatedReplicas);
-
-                        // Parse image tag
-                        Map<String, Object> template = (Map<String, Object>) spec.get("template");
-                        Map<String, Object> templateSpec = (Map<String, Object>) template.get("spec");
-                        List<Map<String, Object>> containers = (List<Map<String, Object>>) templateSpec.get("containers");
-                        String image = "";
-                        if (containers != null && !containers.isEmpty()) {
-                            image = (String) containers.get(0).get("image");
-                        }
-                        String version = image.contains(":") ? image.substring(image.lastIndexOf(":") + 1) : "latest";
-                        d.setVersion(version);
-
-                        // Calculate status
-                        if (readyReplicas.equals(specReplicas)) {
-                            d.setStatus("RUNNING");
-                        } else if (readyReplicas > 0 && readyReplicas < specReplicas) {
-                            d.setStatus("ROLLING_UPDATE");
-                        } else {
-                            d.setStatus("DEGRADED");
-                        }
-
-                        deployments.add(d);
-                    }
+        Map<String, Object> body = cached("namespaces", () -> get("/api/v1/namespaces"));
+        List<String> names = new ArrayList<>();
+        if (body != null) {
+            for (Map<String, Object> item : items(body)) {
+                Map<String, Object> metadata = (Map<String, Object>) item.get("metadata");
+                if (metadata != null && metadata.get("name") != null) {
+                    names.add(String.valueOf(metadata.get("name")));
                 }
-                return deployments;
             }
-        } catch (Exception e) {
-            System.err.println("Failed to fetch live deployments from Kubernetes API: " + e.getMessage());
         }
-        return Collections.emptyList();
+        if (names.isEmpty()) {
+            names.add(getDefaultNamespace());
+        }
+        Collections.sort(names);
+        return names;
     }
 
     @SuppressWarnings("unchecked")
-    public List<Pod> getPods() {
-        if (!enabled || token == null) {
+    public List<NodeInfo> getNodes() {
+        if (!isConnected()) {
+            return Collections.emptyList();
+        }
+        Map<String, Object> body = cached("nodes", () -> get("/api/v1/nodes"));
+        if (body == null) {
             return Collections.emptyList();
         }
 
-        try {
-            String url = String.format("%s/api/v1/namespaces/%s/pods", K8S_API_URL, namespace);
-            HttpEntity<String> entity = new HttpEntity<>(getHeaders());
+        Map<String, double[]> usage = nodeMetrics();
+        List<NodeInfo> nodes = new ArrayList<>();
+        for (Map<String, Object> item : items(body)) {
+            Map<String, Object> metadata = map(item.get("metadata"));
+            Map<String, Object> status = map(item.get("status"));
+            NodeInfo node = new NodeInfo();
+            node.setName(str(metadata.get("name")));
 
-            ResponseEntity<Map> response = restTemplate.exchange(url, HttpMethod.GET, entity, Map.class);
-            if (response.getStatusCode().is2xxSuccessful() && response.getBody() != null) {
-                List<Map<String, Object>> items = (List<Map<String, Object>>) response.getBody().get("items");
-                List<Pod> pods = new ArrayList<>();
-
-                if (items != null) {
-                    long idCounter = 1L;
-                    for (Map<String, Object> item : items) {
-                        Map<String, Object> metadata = (Map<String, Object>) item.get("metadata");
-                        Map<String, Object> spec = (Map<String, Object>) item.get("spec");
-                        Map<String, Object> status = (Map<String, Object>) item.get("status");
-
-                        Pod p = new Pod();
-                        p.setId(idCounter++);
-                        p.setName((String) metadata.get("name"));
-                        p.setNamespace(namespace);
-                        p.setNode((String) spec.get("nodeName"));
-
-                        String phase = (String) status.get("phase");
-                        p.setStatus(phase != null ? phase.toUpperCase() : "UNKNOWN");
-
-                        List<Map<String, Object>> containerStatuses = (List<Map<String, Object>>) status.get("containerStatuses");
-                        int restarts = 0;
-                        if (containerStatuses != null && !containerStatuses.isEmpty()) {
-                            restarts = ((Number) containerStatuses.get(0).get("restartCount")).intValue();
-                            
-                            // Check if backoff or error
-                            Map<String, Object> state = (Map<String, Object>) containerStatuses.get(0).get("state");
-                            if (state != null && state.containsKey("waiting")) {
-                                Map<String, Object> waiting = (Map<String, Object>) state.get("waiting");
-                                String reason = (String) waiting.get("reason");
-                                if (reason != null && !reason.isEmpty()) {
-                                    p.setStatus(reason.toUpperCase()); // e.g. CRASH_LOOP_BACK_OFF
-                                }
-                            }
-                        }
-                        p.setRestartCount(restarts);
-
-                        // Mock usage since Metrics Server requires distinct endpoint calls
-                        p.setCpuUsage(Math.round((5.0 + Math.random() * 20.0) * 10.0) / 10.0);
-                        p.setMemoryUsage(Math.round((120.0 + Math.random() * 80.0) * 10.0) / 10.0);
-                        p.setDeploymentId(null); // Link handled in controller/service dynamically
-
-                        pods.add(p);
-                    }
+            Map<String, Object> labels = map(metadata.get("labels"));
+            String role = "worker";
+            for (String key : labels.keySet()) {
+                if (key.startsWith("node-role.kubernetes.io/")) {
+                    role = key.substring("node-role.kubernetes.io/".length());
+                    break;
                 }
-                return pods;
             }
-        } catch (Exception e) {
-            System.err.println("Failed to fetch live pods from Kubernetes API: " + e.getMessage());
+            node.setRole(role.isEmpty() ? "worker" : role);
+
+            Map<String, Object> nodeInfo = map(status.get("nodeInfo"));
+            node.setKubeletVersion(str(nodeInfo.get("kubeletVersion")));
+            node.setOsImage(str(nodeInfo.get("osImage")));
+
+            Map<String, Object> capacity = map(status.get("allocatable"));
+            if (capacity.isEmpty()) {
+                capacity = map(status.get("capacity"));
+            }
+            node.setCpuCapacityMillis(K8sQuantity.round(K8sQuantity.toMilliCores(str(capacity.get("cpu"))), 0));
+            node.setMemoryCapacityMi(K8sQuantity.round(K8sQuantity.toMebibytes(str(capacity.get("memory"))), 0));
+
+            String state = "NotReady";
+            for (Object conditionObject : list(status.get("conditions"))) {
+                Map<String, Object> condition = map(conditionObject);
+                if ("Ready".equals(str(condition.get("type")))) {
+                    state = "True".equalsIgnoreCase(str(condition.get("status"))) ? "Ready" : "NotReady";
+                }
+            }
+            node.setStatus(state);
+
+            double[] used = usage.get(node.getName());
+            if (used != null) {
+                node.setCpuUsageMillis(K8sQuantity.round(used[0], 0));
+                node.setMemoryUsageMi(K8sQuantity.round(used[1], 0));
+            }
+            nodes.add(node);
         }
-        return Collections.emptyList();
+        nodes.sort(Comparator.comparing(NodeInfo::getName, Comparator.nullsLast(String::compareTo)));
+        return nodes;
     }
 
-    public String getLogs(String podName) {
-        if (!enabled || token == null) {
+    // ------------------------------------------------------------------
+    // workloads
+    // ------------------------------------------------------------------
+
+    @SuppressWarnings("unchecked")
+    public List<Deployment> getDeployments(String namespace) {
+        if (!isConnected()) {
+            return Collections.emptyList();
+        }
+        String ns = resolveNamespace(namespace);
+        String path = isAllNamespaces(ns)
+                ? "/apis/apps/v1/deployments"
+                : "/apis/apps/v1/namespaces/" + encode(ns) + "/deployments";
+
+        Map<String, Object> body = cached("deployments:" + ns, () -> get(path));
+        if (body == null) {
+            return Collections.emptyList();
+        }
+
+        List<Deployment> deployments = new ArrayList<>();
+        for (Map<String, Object> item : items(body)) {
+            Map<String, Object> metadata = map(item.get("metadata"));
+            Map<String, Object> spec = map(item.get("spec"));
+            Map<String, Object> status = map(item.get("status"));
+
+            Deployment deployment = new Deployment();
+            String name = str(metadata.get("name"));
+            String itemNamespace = str(metadata.get("namespace"));
+            deployment.setId(stableId(itemNamespace + "/" + name));
+            deployment.setApplication(name);
+            deployment.setNamespace(itemNamespace);
+
+            int desired = intValue(spec.get("replicas"), 0);
+            int ready = intValue(status.get("readyReplicas"), 0);
+            int updated = intValue(status.get("updatedReplicas"), 0);
+            deployment.setReplicas(desired);
+            deployment.setAvailableReplicas(ready);
+            deployment.setUpdatedReplicas(updated);
+
+            Map<String, Object> template = map(spec.get("template"));
+            Map<String, Object> templateSpec = map(template.get("spec"));
+            List<Object> containers = list(templateSpec.get("containers"));
+            String image = containers.isEmpty() ? "" : str(map(containers.get(0)).get("image"));
+            deployment.setVersion(imageTag(image));
+
+            if (desired == 0) {
+                deployment.setStatus("SCALED_DOWN");
+            } else if (ready == desired && updated == desired) {
+                deployment.setStatus("RUNNING");
+            } else if (ready > 0) {
+                deployment.setStatus("ROLLING_UPDATE");
+            } else {
+                deployment.setStatus("DEGRADED");
+            }
+            deployments.add(deployment);
+        }
+        deployments.sort(Comparator.comparing(Deployment::getApplication, Comparator.nullsLast(String::compareTo)));
+        return deployments;
+    }
+
+    @SuppressWarnings("unchecked")
+    public List<Pod> getPods(String namespace) {
+        if (!isConnected()) {
+            return Collections.emptyList();
+        }
+        String ns = resolveNamespace(namespace);
+        String path = isAllNamespaces(ns)
+                ? "/api/v1/pods"
+                : "/api/v1/namespaces/" + encode(ns) + "/pods";
+
+        Map<String, Object> body = cached("pods:" + ns, () -> get(path));
+        if (body == null) {
+            return Collections.emptyList();
+        }
+
+        Map<String, double[]> usage = podMetrics(ns);
+        Map<String, Map<String, String>> selectors = deploymentSelectors(ns);
+
+        List<Pod> pods = new ArrayList<>();
+        for (Map<String, Object> item : items(body)) {
+            Map<String, Object> metadata = map(item.get("metadata"));
+            Map<String, Object> spec = map(item.get("spec"));
+            Map<String, Object> status = map(item.get("status"));
+
+            Pod pod = new Pod();
+            String name = str(metadata.get("name"));
+            String itemNamespace = str(metadata.get("namespace"));
+            pod.setId(stableId(itemNamespace + "/" + name));
+            pod.setName(name);
+            pod.setNamespace(itemNamespace);
+            pod.setNode(spec.get("nodeName") == null ? "unscheduled" : str(spec.get("nodeName")));
+
+            String phase = str(status.get("phase"));
+            pod.setStatus(phase == null ? "UNKNOWN" : phase.toUpperCase());
+
+            int restarts = 0;
+            for (Object containerStatusObject : list(status.get("containerStatuses"))) {
+                Map<String, Object> containerStatus = map(containerStatusObject);
+                restarts += intValue(containerStatus.get("restartCount"), 0);
+                Map<String, Object> state = map(containerStatus.get("state"));
+                Map<String, Object> waiting = map(state.get("waiting"));
+                String reason = str(waiting.get("reason"));
+                if (reason != null && !reason.isEmpty()) {
+                    pod.setStatus(reason.toUpperCase());
+                }
+                Map<String, Object> terminated = map(state.get("terminated"));
+                String terminatedReason = str(terminated.get("reason"));
+                if (terminatedReason != null && !"Completed".equalsIgnoreCase(terminatedReason)) {
+                    pod.setStatus(terminatedReason.toUpperCase());
+                }
+            }
+            pod.setRestartCount(restarts);
+
+            double[] used = usage.get(itemNamespace + "/" + name);
+            pod.setCpuUsage(used == null ? 0.0 : K8sQuantity.round(used[0], 1));
+            pod.setMemoryUsage(used == null ? 0.0 : K8sQuantity.round(used[1], 1));
+
+            Map<String, Object> labels = map(metadata.get("labels"));
+            pod.setDeploymentId(null);
+            for (Map.Entry<String, Map<String, String>> entry : selectors.entrySet()) {
+                if (matchesSelector(entry.getValue(), labels)) {
+                    pod.setDeploymentId(stableId(entry.getKey()));
+                    break;
+                }
+            }
+            pods.add(pod);
+        }
+        pods.sort(Comparator.comparing(Pod::getName, Comparator.nullsLast(String::compareTo)));
+        return pods;
+    }
+
+    @SuppressWarnings("unchecked")
+    public List<ClusterEvent> getEvents(String namespace) {
+        if (!isConnected()) {
+            return Collections.emptyList();
+        }
+        String ns = resolveNamespace(namespace);
+        String path = isAllNamespaces(ns)
+                ? "/api/v1/events?limit=60"
+                : "/api/v1/namespaces/" + encode(ns) + "/events?limit=60";
+
+        Map<String, Object> body = cached("events:" + ns, () -> get(path));
+        if (body == null) {
+            return Collections.emptyList();
+        }
+
+        List<ClusterEvent> events = new ArrayList<>();
+        for (Map<String, Object> item : items(body)) {
+            Map<String, Object> metadata = map(item.get("metadata"));
+            Map<String, Object> involved = map(item.get("involvedObject"));
+
+            ClusterEvent event = new ClusterEvent();
+            event.setType(str(item.get("type")));
+            event.setReason(str(item.get("reason")));
+            event.setMessage(str(item.get("message")));
+            event.setNamespace(str(metadata.get("namespace")));
+            event.setObject(str(involved.get("kind")) + "/" + str(involved.get("name")));
+            event.setCount(intValue(item.get("count"), 1));
+
+            String stamp = item.get("lastTimestamp") != null
+                    ? str(item.get("lastTimestamp"))
+                    : str(item.get("eventTime"));
+            event.setTimestamp(parseTimestamp(stamp));
+            events.add(event);
+        }
+        events.sort(Comparator.comparing(ClusterEvent::getTimestamp,
+                Comparator.nullsLast(Comparator.reverseOrder())));
+        return events;
+    }
+
+    public String getPodLogs(String namespace, String podName) {
+        if (!isConnected()) {
             return null;
         }
-
+        String ns = resolveNamespace(namespace);
+        if (isAllNamespaces(ns)) {
+            ns = getDefaultNamespace();
+        }
+        String path = String.format("/api/v1/namespaces/%s/pods/%s/log?tailLines=%d&timestamps=true",
+                encode(ns), encode(podName), logTailLines);
         try {
-            String url = String.format("%s/api/v1/namespaces/%s/pods/%s/log", K8S_API_URL, namespace, podName);
-            HttpEntity<String> entity = new HttpEntity<>(getHeaders());
+            ResponseEntity<String> response = restTemplate.exchange(
+                    connection.getApiUrl() + path, HttpMethod.GET, entity(), String.class);
+            return response.getBody();
+        } catch (Exception e) {
+            log.debug("Could not read logs for pod {}: {}", podName, e.getMessage());
+            return "Could not read logs for pod " + podName + ": " + e.getMessage();
+        }
+    }
 
-            ResponseEntity<String> response = restTemplate.exchange(url, HttpMethod.GET, entity, String.class);
-            if (response.getStatusCode().is2xxSuccessful() && response.getBody() != null) {
+    // ------------------------------------------------------------------
+    // metrics (metrics-server, optional)
+    // ------------------------------------------------------------------
+
+    @SuppressWarnings("unchecked")
+    private Map<String, double[]> podMetrics(String namespace) {
+        String path = isAllNamespaces(namespace)
+                ? "/apis/metrics.k8s.io/v1beta1/pods"
+                : "/apis/metrics.k8s.io/v1beta1/namespaces/" + encode(namespace) + "/pods";
+
+        Map<String, Object> body = cached("podmetrics:" + namespace, () -> get(path));
+        Map<String, double[]> usage = new HashMap<>();
+        if (body == null) {
+            metricsAvailable = false;
+            return usage;
+        }
+        metricsAvailable = true;
+        for (Map<String, Object> item : items(body)) {
+            Map<String, Object> metadata = map(item.get("metadata"));
+            double cpu = 0.0;
+            double memory = 0.0;
+            for (Object containerObject : list(item.get("containers"))) {
+                Map<String, Object> container = map(containerObject);
+                Map<String, Object> used = map(container.get("usage"));
+                cpu += K8sQuantity.toMilliCores(str(used.get("cpu")));
+                memory += K8sQuantity.toMebibytes(str(used.get("memory")));
+            }
+            usage.put(str(metadata.get("namespace")) + "/" + str(metadata.get("name")), new double[]{cpu, memory});
+        }
+        return usage;
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, double[]> nodeMetrics() {
+        Map<String, Object> body = cached("nodemetrics", () -> get("/apis/metrics.k8s.io/v1beta1/nodes"));
+        Map<String, double[]> usage = new HashMap<>();
+        if (body == null) {
+            return usage;
+        }
+        for (Map<String, Object> item : items(body)) {
+            Map<String, Object> metadata = map(item.get("metadata"));
+            Map<String, Object> used = map(item.get("usage"));
+            usage.put(str(metadata.get("name")), new double[]{
+                    K8sQuantity.toMilliCores(str(used.get("cpu"))),
+                    K8sQuantity.toMebibytes(str(used.get("memory")))
+            });
+        }
+        return usage;
+    }
+
+    // ------------------------------------------------------------------
+    // helpers
+    // ------------------------------------------------------------------
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Map<String, String>> deploymentSelectors(String namespace) {
+        String path = isAllNamespaces(namespace)
+                ? "/apis/apps/v1/deployments"
+                : "/apis/apps/v1/namespaces/" + encode(namespace) + "/deployments";
+
+        Map<String, Object> body = cached("deployments:" + namespace, () -> get(path));
+        Map<String, Map<String, String>> selectors = new HashMap<>();
+        if (body == null) {
+            return selectors;
+        }
+        for (Map<String, Object> item : items(body)) {
+            Map<String, Object> metadata = map(item.get("metadata"));
+            Map<String, Object> spec = map(item.get("spec"));
+            Map<String, Object> selector = map(spec.get("selector"));
+            Map<String, Object> matchLabels = map(selector.get("matchLabels"));
+            if (matchLabels.isEmpty()) {
+                continue;
+            }
+            Map<String, String> labels = new HashMap<>();
+            for (Map.Entry<String, Object> entry : matchLabels.entrySet()) {
+                labels.put(entry.getKey(), str(entry.getValue()));
+            }
+            selectors.put(str(metadata.get("namespace")) + "/" + str(metadata.get("name")), labels);
+        }
+        return selectors;
+    }
+
+    private boolean matchesSelector(Map<String, String> selector, Map<String, Object> podLabels) {
+        if (selector == null || selector.isEmpty() || podLabels == null || podLabels.isEmpty()) {
+            return false;
+        }
+        for (Map.Entry<String, String> entry : selector.entrySet()) {
+            Object value = podLabels.get(entry.getKey());
+            if (value == null || !String.valueOf(value).equals(entry.getValue())) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    public static long stableId(String key) {
+        long hash = 1125899906842597L;
+        for (int i = 0; i < key.length(); i++) {
+            hash = 31 * hash + key.charAt(i);
+        }
+        return Math.abs(hash % 100000000L) + 1;
+    }
+
+    private String imageTag(String image) {
+        if (image == null || image.isEmpty()) {
+            return "unknown";
+        }
+        if (image.contains("@")) {
+            String digest = image.substring(image.indexOf('@') + 1);
+            return digest.length() > 19 ? digest.substring(0, 19) : digest;
+        }
+        int colon = image.lastIndexOf(':');
+        int slash = image.lastIndexOf('/');
+        return colon > slash ? image.substring(colon + 1) : "latest";
+    }
+
+    private String resolveNamespace(String namespace) {
+        return (namespace == null || namespace.trim().isEmpty()) ? getDefaultNamespace() : namespace.trim();
+    }
+
+    private boolean isAllNamespaces(String namespace) {
+        return "all".equalsIgnoreCase(namespace) || "*".equals(namespace);
+    }
+
+    private String encode(String value) {
+        return UriUtils.encodePathSegment(value, StandardCharsets.UTF_8);
+    }
+
+    private HttpEntity<String> entity() {
+        HttpHeaders headers = new HttpHeaders();
+        if (connection.getAuthHeader() != null) {
+            headers.set(HttpHeaders.AUTHORIZATION, connection.getAuthHeader());
+        }
+        headers.setAccept(Collections.singletonList(MediaType.APPLICATION_JSON));
+        return new HttpEntity<>(headers);
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> get(String path) {
+        try {
+            ResponseEntity<Map> response = restTemplate.exchange(
+                    connection.getApiUrl() + path, HttpMethod.GET, entity(), Map.class);
+            if (response.getStatusCode().is2xxSuccessful()) {
                 return response.getBody();
             }
+            log.debug("Kubernetes GET {} returned {}", path, response.getStatusCode());
         } catch (Exception e) {
-            System.err.println("Failed to fetch live logs for pod " + podName + " from K8s: " + e.getMessage());
+            log.debug("Kubernetes GET {} failed: {}", path, e.getMessage());
         }
         return null;
+    }
+
+    @SuppressWarnings("unchecked")
+    private List<Map<String, Object>> items(Map<String, Object> body) {
+        Object items = body.get("items");
+        if (!(items instanceof List)) {
+            return Collections.emptyList();
+        }
+        List<Map<String, Object>> result = new ArrayList<>();
+        for (Object item : (List<Object>) items) {
+            if (item instanceof Map) {
+                result.add((Map<String, Object>) item);
+            }
+        }
+        return result;
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> map(Object value) {
+        return value instanceof Map ? (Map<String, Object>) value : Collections.emptyMap();
+    }
+
+    @SuppressWarnings("unchecked")
+    private List<Object> list(Object value) {
+        return value instanceof List ? (List<Object>) value : Collections.emptyList();
+    }
+
+    private String str(Object value) {
+        return value == null ? null : String.valueOf(value);
+    }
+
+    private int intValue(Object value, int fallback) {
+        return value instanceof Number ? ((Number) value).intValue() : fallback;
+    }
+
+    private LocalDateTime parseTimestamp(String value) {
+        if (value == null || value.isEmpty() || "null".equals(value)) {
+            return LocalDateTime.now();
+        }
+        try {
+            return LocalDateTime.ofInstant(Instant.parse(value), ZoneId.systemDefault());
+        } catch (Exception e) {
+            return LocalDateTime.now();
+        }
+    }
+
+    /** Very small time-based cache so repeated dashboard polls hit the API server once. */
+    private Map<String, Object> cached(String key, java.util.function.Supplier<Map<String, Object>> loader) {
+        long now = System.currentTimeMillis();
+        CacheEntry entry = cache.get(key);
+        if (entry != null && now - entry.storedAt < cacheTtlSeconds * 1000L) {
+            return entry.value;
+        }
+        Map<String, Object> value = loader.get();
+        cache.put(key, new CacheEntry(value, now));
+        return value;
+    }
+
+    public void clearCache() {
+        cache.clear();
+    }
+
+    private static final class CacheEntry {
+        private final Map<String, Object> value;
+        private final long storedAt;
+
+        private CacheEntry(Map<String, Object> value, long storedAt) {
+            this.value = value;
+            this.storedAt = storedAt;
+        }
     }
 }
