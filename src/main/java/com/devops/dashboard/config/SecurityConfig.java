@@ -22,9 +22,10 @@ public class SecurityConfig {
     @Bean
     public SecurityFilterChain filterChain(HttpSecurity http) throws Exception {
         http
+            // CSRF stays on for /api: the dashboard sends the token in a header,
+            // read from the meta tags rendered into the page.
             .csrf(csrf -> csrf
                 .ignoringRequestMatchers(new AntPathRequestMatcher("/h2-console/**"))
-                .ignoringRequestMatchers(new AntPathRequestMatcher("/api/**"))
             )
             .headers(headers -> headers
                 .frameOptions(HeadersConfigurer.FrameOptionsConfig::sameOrigin)
@@ -36,7 +37,8 @@ public class SecurityConfig {
                     new AntPathRequestMatcher("/css/**"),
                     new AntPathRequestMatcher("/js/**"),
                     new AntPathRequestMatcher("/images/**"),
-                    new AntPathRequestMatcher("/h2-console/**")
+                    new AntPathRequestMatcher("/h2-console/**"),
+                    new AntPathRequestMatcher("/healthz")
                 ).permitAll()
                 .anyRequest().authenticated()
             )

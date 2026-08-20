@@ -1,28 +1,26 @@
-# --- Stage 1: Build Stage ---
-FROM maven:3.8.5-openjdk-17-slim AS build
+# ---------- build ----------
+FROM maven:3.9-eclipse-temurin-17 AS build
 WORKDIR /app
 
-# Cache dependencies
+# Dependencies first, so code changes do not re-download the world.
 COPY pom.xml .
-RUN mvn dependency:go-offline -B
+RUN mvn -B dependency:go-offline
 
-# Compile and package jar
 COPY src ./src
-RUN mvn package -DskipTests -B
+RUN mvn -B package -DskipTests
 
-# --- Stage 2: Runtime Stage ---
+# ---------- runtime ----------
 FROM eclipse-temurin:17-jre-alpine
 WORKDIR /app
 
-# Add a non-root user for security
 RUN addgroup -S spring && adduser -S spring -G spring
 USER spring:spring
 
-# Copy built JAR from Build stage
 COPY --from=build /app/target/devops-dashboard-0.0.1-SNAPSHOT.jar app.jar
 
-# Application configuration ports
 EXPOSE 8085
 
-# Execute Spring Boot jar
-ENTRYPOINT ["java", "-jar", "app.jar"]
+HEALTHCHECK --interval=20s --timeout=4s --start-period=40s --retries=3 \
+    CMD wget -qO- http://127.0.0.1:8085/healthz || exit 1
+
+ENTRYPOINT ["java", "-XX:MaxRAMPercentage=70", "-jar", "app.jar"]

@@ -6,3 +6,6 @@ metadata:
 data:
   SPRING_PROFILES_ACTIVE: "mysql"
   SPRING_DATASOURCE_URL: "jdbc:mysql://mysql-db:3306/devops_dashboard?createDatabaseIfNotExist=true&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC"
+  # Kubernetes panel: "devops" watches this namespace, "all" watches the whole cluster.
+  K8S_ENABLED: "true"
+  K8S_NAMESPACE: "devops"

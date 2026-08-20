@@ -1,0 +1,65 @@
+# The dashboard reads deployments, pods, pod logs, events, nodes and namespaces.
+# Without this ServiceAccount the API server answers 403 and the UI falls back
+# to demo data.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: dashboard-reader
+  namespace: devops
+---
+# Namespaced read access for workloads and logs.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: dashboard-reader
+  namespace: devops
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "pods/log", "events", "services", "configmaps"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["apps"]
+    resources: ["deployments", "replicasets", "statefulsets"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["metrics.k8s.io"]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: dashboard-reader
+  namespace: devops
+subjects:
+  - kind: ServiceAccount
+    name: dashboard-reader
+    namespace: devops
+roleRef:
+  kind: Role
+  name: dashboard-reader
+  apiGroup: rbac.authorization.k8s.io
+---
+# Cluster-wide read access for nodes, namespaces and node metrics.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: dashboard-cluster-reader
+rules:
+  - apiGroups: [""]
+    resources: ["nodes", "namespaces"]
+    verbs: ["get", "list"]
+  - apiGroups: ["metrics.k8s.io"]
+    resources: ["nodes", "pods"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: dashboard-cluster-reader
+subjects:
+  - kind: ServiceAccount
+    name: dashboard-reader
+    namespace: devops
+roleRef:
+  kind: ClusterRole
+  name: dashboard-cluster-reader
+  apiGroup: rbac.authorization.k8s.io

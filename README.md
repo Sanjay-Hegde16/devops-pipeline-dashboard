@@ -1,100 +1,187 @@
 # DevOps Pipeline Dashboard
 
-DevOps Pipeline Dashboard is a centralized cloud-native web application built with Spring Boot, Spring Security, Spring Data JPA, and Thymeleaf. It provides real-time visibility into CI/CD pipelines and Kubernetes deployments. 
+One page that answers "what is deployed, is it healthy, and did the last build
+pass" — instead of opening Jenkins, `kubectl` and Docker Hub separately.
 
-Instead of constantly switching between Jenkins, Docker Hub, and Kubernetes dashboards, engineers can monitor build statuses, deployment states, Docker image versions, pod lifecycles, and cluster resource utilization from a single, glassmorphic dark-mode interface.
+Point it at a Kubernetes cluster and it fills itself in: deployments, pods, pod
+logs, nodes, events and real CPU/memory usage from metrics-server. Add a Jenkins
+URL and a Docker Hub repository and the build history and image tags appear too.
+With nothing configured it starts in demo mode and labels itself as such.
 
----
-
-## Architecture Flow
-
-```text
-                GitHub
-                   │
-                   ▼
-              Jenkins Pipeline
-                   │
-        ┌──────────┴──────────┐
-        ▼                     ▼
-   Build Status          Docker Build
-                                │
-                                ▼
-                           Docker Hub
-                                │
-                                ▼
-                         Kubernetes Cluster
-                                │
-      ┌──────────────┬──────────┴────────────┐
-      ▼              ▼                       ▼
- Deployment      Pods/Services          Logs/Events
-      │              │                       │
-      └──────────────┴───────────────────────┘
-                     │
-                     ▼
-         DevOps Pipeline Dashboard
-```
+![stack](https://img.shields.io/badge/Spring%20Boot-3.3-6DB33F) ![java](https://img.shields.io/badge/Java-17-orange) ![k8s](https://img.shields.io/badge/Kubernetes-any%20cluster-326CE5)
 
 ---
 
-## Features
+## What it shows
 
-1. **User Authentication**: Secure Login/Registration forms with password hashing (BCrypt) and role-based permissions (`Admin` vs `Developer`).
-2. **Aggregated Stats (Overview)**: Real-time calculation of build success rates, counts of successful/failed/running builds, pod statuses, and registry image counts.
-3. **Jenkins Build History**: Displays build runs, branch, triggers, timestamps, durations, and statuses (SUCCESS, FAILED, RUNNING).
-4. **Docker Image Registry**: Displays published images, tag versions, sizes, and push history.
-5. **Kubernetes Deployment Status**: Lists active cluster deployments, replica ratios, availability, and rolling update states.
-6. **Live Pod Monitoring**: Inspects pod status, nodes, restart loop counts, namespaces, and CPU/Memory resource graphs.
-7. **Terminal Console Logs**: Includes a monospaced terminal logs modal with text copy triggers to stream container console output.
-8. **Alerts Center**: Highlights critical anomalies (CrashLoopBackOff, ImagePullBackOff, high CPU load). Admins can mark alerts resolved to dismiss them in real time.
-9. **Timeline & Activity Log**: Chronological logs tracing deployment events.
+| Panel | Source |
+|---|---|
+| Build success rate, durations, history | Jenkins REST API |
+| Deployments, replicas, rollout state | Kubernetes `apps/v1` |
+| Pods, restarts, CPU and memory | Kubernetes `core/v1` + `metrics.k8s.io` |
+| Pod and deployment logs | Kubernetes `pods/log` |
+| Nodes, capacity, readiness | Kubernetes `core/v1/nodes` |
+| Events timeline | Kubernetes `core/v1/events` |
+| Image tags and sizes | Docker Hub API |
+| Alerts | Derived from the above (CrashLoopBackOff, ImagePullBackOff, OOMKilled, pending pods, restart counts, degraded deployments, NotReady nodes, failed builds) |
 
----
-
-## Tech Stack
-- **Backend**: Java 17, Spring Boot 3.3.1, Spring Security 6, Spring Data JPA, Maven.
-- **Database**: H2 (In-Memory default) / MySQL 8.x (Profile-activated).
-- **Frontend**: HTML5, Thymeleaf, Custom Vanilla CSS (Dark theme / Glassmorphism), Vanilla JavaScript (AJAX Polling / WebSockets router).
-- **DevOps**: Docker, Docker Compose, Jenkins (declarative Pipeline), Kubernetes (Deployments, Services, ConfigMaps, Secrets, Ingress).
+Access is split in two roles: developers read, admins can also resolve the
+seeded demo alerts. Live alerts clear themselves when the condition goes away.
 
 ---
 
-## Running the Application
+## Run it
 
-### Method 1: Local Spring Boot (Default Profile)
-Builds and boots immediately with an in-memory H2 database:
+### Locally, against your own cluster
+
 ```bash
-# Compile and run (on port 8085)
 mvn spring-boot:run
 ```
-Open [http://localhost:8085](http://localhost:8085) in your web browser.
 
-### Method 2: Docker Compose (Active MySQL Profile)
-To build and run the application alongside a MySQL 8 container service:
-```bash
-docker-compose up --build -d
-```
-This sets up container networking, binds volume directory permissions, and launches the app on [http://localhost:8085](http://localhost:8085).
+Open <http://localhost:8085>. Sign in with `admin@devops.com` / `admin123`
+(change these before exposing the app anywhere).
 
-### Method 3: Kubernetes Manifest Orchestration
-Standard deployment templates are located inside the `k8s/` folder. Apply them using:
+The dashboard looks for a cluster in this order:
+
+1. `k8s.api-url` + `k8s.token` (explicit configuration)
+2. the in-cluster service account at `/var/run/secrets/kubernetes.io/serviceaccount`
+3. `k8s.kubeconfig`, then `$KUBECONFIG`, then `~/.kube/config`
+
+So on a laptop with a working `kubectl`, it connects with no configuration at all.
+
+### With Docker Compose
+
 ```bash
-kubectl apply -f k8s/
+cp .env.example .env      # fill in what you use
+docker compose up --build
 ```
-- **Access via NodePort**: `http://<node-ip>:30085`
-- **Access via Ingress**: Map `dashboard.local` in your system hosts file to the Ingress Controller IP, and navigate to [http://dashboard.local](http://dashboard.local).
+
+### On Kubernetes
+
+```bash
+kubectl apply -f k8s/namespace.yaml
+kubectl apply -f k8s/rbac.yaml          # ServiceAccount + Role, required for live data
+kubectl apply -f k8s/secret.yaml
+kubectl apply -f k8s/configmap.yaml
+kubectl apply -f k8s/persistent-volume.yaml
+kubectl apply -f k8s/persistent-volume-claim.yaml
+kubectl apply -f k8s/mysql-deployment.yaml
+kubectl apply -f k8s/mysql-service.yaml
+kubectl apply -f k8s/dashboard-deployment.yaml
+kubectl apply -f k8s/dashboard-service.yaml
+kubectl apply -f k8s/ingress.yaml
+```
+
+Optional integrations come from a secret named `dashboard-integrations`:
+
+```bash
+kubectl create secret generic dashboard-integrations -n devops \
+  --from-literal=JENKINS_URL=http://jenkins.example.com \
+  --from-literal=JENKINS_USERNAME=admin \
+  --from-literal=JENKINS_TOKEN=**** \
+  --from-literal=JENKINS_JOB=devops-pipeline-dashboard-pipeline \
+  --from-literal=DOCKER_USERNAME=your-dockerhub-user \
+  --from-literal=DOCKER_REPOSITORY=devops-dashboard
+```
 
 ---
 
-## CI/CD Jenkins Pipeline Configuration
-The repository includes a declarative `Jenkinsfile` at the root. To run the pipeline:
-1. Ensure Jenkins has tool definitions for **`Java 17`** and **`Maven 3.9`**.
-2. Configure your credentials store with identifiers:
-   - `docker-hub-credentials` (Username/Password for Docker Hub registry).
-   - `k8s-kubeconfig` (Secret File containing your `.kube/config` settings).
+## Configuration
+
+Every property has an environment variable equivalent, so nothing needs to be
+baked into the image.
+
+### Kubernetes
+
+| Property | Environment variable | Default | Notes |
+|---|---|---|---|
+| `k8s.enabled` | `K8S_ENABLED` | `true` | `false` turns the integration off |
+| `k8s.api-url` | `K8S_API_URL` | — | e.g. `https://10.0.1.20:6443` |
+| `k8s.token` | `K8S_TOKEN` | — | service account token |
+| `k8s.token-file` | `K8S_TOKEN_FILE` | — | read the token from a file instead |
+| `k8s.ca-cert-file` | `K8S_CA_CERT_FILE` | — | PEM CA bundle for the API server |
+| `k8s.insecure-skip-tls-verify` | `K8S_INSECURE` | `false` | for self-signed labs only |
+| `k8s.kubeconfig` | `K8S_KUBECONFIG` | — | explicit kubeconfig path |
+| `k8s.context` | `K8S_CONTEXT` | current-context | pick a context from the kubeconfig |
+| `k8s.namespace` | `K8S_NAMESPACE` | from the connection | `all` watches every namespace |
+| `k8s.cache-ttl-seconds` | `K8S_CACHE_TTL` | `5` | API reads are cached this long |
+| `k8s.log-tail-lines` | `K8S_LOG_TAIL` | `400` | lines pulled per log request |
+
+Kubeconfig users may authenticate with a token, a username and password, or a
+client certificate. `exec` and `auth-provider` blocks (the EKS/GKE/AKS helper
+binaries) are not executed: for managed clusters, create a service account and
+use `K8S_API_URL` + `K8S_TOKEN`.
+
+Making a read-only token for a managed cluster:
+
+```bash
+kubectl apply -f k8s/rbac.yaml
+kubectl create token dashboard-reader -n devops --duration=8760h
+```
+
+### Jenkins and Docker Hub
+
+| Environment variable | Notes |
+|---|---|
+| `JENKINS_URL`, `JENKINS_USERNAME`, `JENKINS_TOKEN` | API token, not the password |
+| `JENKINS_JOB` | comma separated; folders like `team/service` work. Empty reads every visible job |
+| `JENKINS_MAX_BUILDS` | how many builds to keep on screen (default 20) |
+| `DOCKER_USERNAME`, `DOCKER_REPOSITORY` | repository accepts a comma separated list |
+| `DOCKER_TOKEN` | needed only for private repositories |
+
+### Alert thresholds
+
+`ALERT_RESTART_THRESHOLD` (default 3 restarts) and `ALERT_CPU_MILLIS`
+(default 800m) decide when a pod raises a warning.
 
 ---
 
-## Default User Accounts
-Log in on the portal using the following credentials:
-- **Admin Role** (enables alert resolution): `admin@devops.com` / `admin123`
-- **Developer Role**: `dev@devops.com` / `dev123`
+## HTTP API
+
+The UI is a thin client over these endpoints; all of them require a session.
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/api/overview?namespace=` | everything the dashboard renders, in one call |
+| GET | `/api/cluster` | connection mode, version, node counts, namespaces |
+| GET | `/api/namespaces`, `/api/nodes` | cluster inventory |
+| GET | `/api/deployments`, `/api/pods`, `/api/pipelines`, `/api/images` | individual sections |
+| GET | `/api/pods/{name}/logs?namespace=` | pod logs |
+| GET | `/api/deployments/{name}/logs?namespace=` | logs of the first pod of a deployment |
+| GET | `/api/alerts`, `/api/events`, `/api/stats` | derived views |
+| POST | `/api/alerts/{id}/resolve` | resolve a demo alert (admin only) |
+| POST | `/api/refresh` | drop the cluster read cache |
+| GET | `/healthz` | unauthenticated liveness probe |
+
+`POST` requests need the CSRF token; the page publishes it in the `_csrf` and
+`_csrf_header` meta tags.
+
+---
+
+## Tech
+
+Spring Boot 3.3, Spring Security (BCrypt, role-based access), Spring Data JPA,
+Thymeleaf for the shell, plain JavaScript and hand-drawn SVG for the charts (no
+CDN, so it works in an air-gapped cluster), H2 for local runs and MySQL for
+Kubernetes. The Kubernetes client is built on the JDK HTTP client and the API
+server's REST interface — no extra dependency, and it handles kubeconfig client
+certificates, CA bundles and bearer tokens itself.
+
+## Pipeline
+
+`Jenkinsfile` runs: checkout → `mvn test` → `mvn package` → Docker build and tag
+→ push to Docker Hub → apply the manifests → `kubectl set image` → wait for the
+rollout, and `kubectl rollout undo` if it does not finish in time.
+
+## Layout
+
+```
+src/main/java/com/devops/dashboard
+├── k8s/          cluster connection, kubeconfig parsing, quantity parsing
+├── service/      Kubernetes, Jenkins, Docker Hub, aggregation
+├── controller/   dashboard view, JSON API, health
+├── config/       security, demo data seeding
+├── model/        JPA entities and view DTOs
+└── repository/   Spring Data repositories
+k8s/              manifests, including rbac.yaml
+```

@@ -7,6 +7,11 @@ metadata:
     app: dashboard-app
 spec:
   replicas: 2
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
   selector:
     matchLabels:
       app: dashboard-app
@@ -15,57 +20,115 @@ spec:
       labels:
         app: dashboard-app
     spec:
+      # Gives the pod permission to read the cluster it is running in.
+      serviceAccountName: dashboard-reader
       containers:
-      - name: dashboard
-        image: your-dockerhub-username/devops-dashboard:latest
-        imagePullPolicy: Always
-        ports:
-        - containerPort: 8085
-          name: http
-        env:
-        # Load environment settings from ConfigMap
-        - name: SPRING_PROFILES_ACTIVE
-          valueFrom:
-            configMapKeyRef:
-              name: dashboard-config
-              key: SPRING_PROFILES_ACTIVE
-        - name: SPRING_DATASOURCE_URL
-          valueFrom:
-            configMapKeyRef:
-              name: dashboard-config
-              key: SPRING_DATASOURCE_URL
-        # Load sensitive database credentials from Secret
-        - name: SPRING_DATASOURCE_USERNAME
-          valueFrom:
-            secretKeyRef:
-              name: mysql-credentials
-              key: mysql-username
-        - name: SPRING_DATASOURCE_PASSWORD
-          valueFrom:
-            secretKeyRef:
-              name: mysql-credentials
-              key: mysql-password
-        
-        # Health Probes
-        livenessProbe:
-          httpGet:
-            path: /login
-            port: 8085
-          initialDelaySeconds: 30
-          periodSeconds: 15
-          timeoutSeconds: 5
-        readinessProbe:
-          httpGet:
-            path: /login
-            port: 8085
-          initialDelaySeconds: 20
-          periodSeconds: 10
-          timeoutSeconds: 3
-        
-        resources:
-          requests:
-            cpu: 250m
-            memory: 384Mi
-          limits:
-            cpu: 500m
-            memory: 512Mi
+        - name: dashboard
+          image: your-dockerhub-username/devops-dashboard:latest
+          imagePullPolicy: Always
+          ports:
+            - containerPort: 8085
+              name: http
+          env:
+            - name: SPRING_PROFILES_ACTIVE
+              valueFrom:
+                configMapKeyRef:
+                  name: dashboard-config
+                  key: SPRING_PROFILES_ACTIVE
+            - name: SPRING_DATASOURCE_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: dashboard-config
+                  key: SPRING_DATASOURCE_URL
+            - name: SPRING_DATASOURCE_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: mysql-credentials
+                  key: mysql-username
+            - name: SPRING_DATASOURCE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: mysql-credentials
+                  key: mysql-password
+            # Kubernetes integration: the service account token is mounted
+            # automatically, so only the namespace needs setting.
+            - name: K8S_ENABLED
+              valueFrom:
+                configMapKeyRef:
+                  name: dashboard-config
+                  key: K8S_ENABLED
+            - name: K8S_NAMESPACE
+              valueFrom:
+                configMapKeyRef:
+                  name: dashboard-config
+                  key: K8S_NAMESPACE
+            # Optional integrations. Create the secret first, or drop this block.
+            - name: JENKINS_URL
+              valueFrom:
+                secretKeyRef:
+                  name: dashboard-integrations
+                  key: JENKINS_URL
+                  optional: true
+            - name: JENKINS_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: dashboard-integrations
+                  key: JENKINS_USERNAME
+                  optional: true
+            - name: JENKINS_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: dashboard-integrations
+                  key: JENKINS_TOKEN
+                  optional: true
+            - name: JENKINS_JOB
+              valueFrom:
+                secretKeyRef:
+                  name: dashboard-integrations
+                  key: JENKINS_JOB
+                  optional: true
+            - name: DOCKER_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: dashboard-integrations
+                  key: DOCKER_USERNAME
+                  optional: true
+            - name: DOCKER_REPOSITORY
+              valueFrom:
+                secretKeyRef:
+                  name: dashboard-integrations
+                  key: DOCKER_REPOSITORY
+                  optional: true
+
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: 8085
+            failureThreshold: 20
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8085
+            periodSeconds: 15
+            timeoutSeconds: 5
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 8085
+            periodSeconds: 10
+            timeoutSeconds: 3
+
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+
+          resources:
+            requests:
+              cpu: 250m
+              memory: 384Mi
+            limits:
+              cpu: 500m
+              memory: 640Mi
