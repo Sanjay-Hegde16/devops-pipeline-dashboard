@@ -1,59 +1,51 @@
 <!DOCTYPE html>
-<html xmlns:th="http://www.thymeleaf.org">
+<html lang="en" xmlns:th="http://www.thymeleaf.org" data-theme="dark">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Login - DevOps Pipeline Dashboard</title>
-    <!-- Google Fonts Inter -->
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+    <title>Sign in · DevOps Pipeline Dashboard</title>
     <link rel="stylesheet" th:href="@{/css/styles.css}">
 </head>
-<body class="auth-body">
-    <div class="auth-glow-1"></div>
-    <div class="auth-glow-2"></div>
-    
-    <div class="auth-container">
-        <div class="auth-card">
-            <div class="auth-header">
-                <div class="logo-icon">🚀</div>
-                <h2>DevOps Dashboard</h2>
-                <p>Centralized CI/CD & Kubernetes Control Center</p>
-            </div>
-
-            <!-- Messages -->
-            <div class="alert alert-danger" th:if="${errorMessage}" th:text="${errorMessage}"></div>
-            <div class="alert alert-info" th:if="${logoutMessage}" th:text="${logoutMessage}"></div>
-            <div class="alert alert-success" th:if="${successMessage}" th:text="${successMessage}"></div>
-
-            <form th:action="@{/login}" method="post" class="auth-form">
-                <div class="form-group">
-                    <label for="email">Email Address</label>
-                    <div class="input-wrapper">
-                        <span class="input-icon">✉️</span>
-                        <input type="email" id="email" name="email" required placeholder="name@company.com" autocomplete="email">
-                    </div>
-                </div>
-
-                <div class="form-group">
-                    <label for="password">Password</label>
-                    <div class="input-wrapper">
-                        <span class="input-icon">🔒</span>
-                        <input type="password" id="password" name="password" required placeholder="••••••••" autocomplete="current-password">
-                    </div>
-                </div>
-
-                <button type="submit" class="btn btn-primary btn-block">Sign In</button>
-            </form>
-
-            <div class="auth-footer">
-                <p>New to the platform? <a th:href="@{/register}">Create an account</a></p>
-                <div class="demo-credentials">
-                    <p><strong>Demo Access:</strong></p>
-                    <p>Admin: <code>admin@devops.com</code> / <code>admin123</code></p>
-                    <p>Dev: <code>dev@devops.com</code> / <code>dev123</code></p>
-                </div>
-            </div>
-        </div>
+<body class="app auth">
+<div class="auth-card">
+    <div class="brand">
+        <span class="brand-mark">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8">
+                <circle cx="12" cy="12" r="3"></circle>
+                <path d="M12 2v4M12 18v4M4.9 4.9l2.9 2.9M16.2 16.2l2.9 2.9M2 12h4M18 12h4M4.9 19.1l2.9-2.9M16.2 7.8l2.9-2.9"></path>
+            </svg>
+        </span>
+        <span class="brand-text">
+            <strong>Pipeline</strong>
+            <span>Control Centre</span>
+        </span>
     </div>
+
+    <h1>Sign in</h1>
+    <p class="sub">CI/CD, cluster and registry state for your team.</p>
+
+    <div class="banner banner-error" th:if="${errorMessage}" th:text="${errorMessage}">Email or password is not correct.</div>
+    <div class="banner banner-ok" th:if="${logoutMessage}" th:text="${logoutMessage}">You have been signed out.</div>
+    <div class="banner banner-ok" th:if="${successMessage}" th:text="${successMessage}">Account created. Sign in to continue.</div>
+
+    <form th:action="@{/login}" method="post">
+        <div class="form-row">
+            <label for="email">Email</label>
+            <input type="email" id="email" name="email" required autocomplete="email" placeholder="you@example.com">
+        </div>
+        <div class="form-row">
+            <label for="password">Password</label>
+            <input type="password" id="password" name="password" required autocomplete="current-password" placeholder="••••••••">
+        </div>
+        <button type="submit" class="btn btn-primary btn-block">Sign in</button>
+    </form>
+
+    <p class="form-note">No account yet? <a th:href="@{/register}">Create one</a></p>
+
+    <div class="demo-creds">
+        demo admin — admin@devops.com / admin123<br>
+        demo developer — dev@devops.com / dev123
+    </div>
+</div>
 </body>
 </html>
