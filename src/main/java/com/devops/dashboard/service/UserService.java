@@ -3,6 +3,8 @@ package com.devops.dashboard.service;
 import com.devops.dashboard.model.User;
 import com.devops.dashboard.repository.UserRepository;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.userdetails.UserDetails;
 import org.springframework.security.core.userdetails.UserDetailsService;
@@ -52,5 +54,19 @@ public class UserService implements UserDetailsService {
 
     public User findByEmail(String email) {
         return userRepository.findByEmail(email).orElse(null);
+    }
+
+    /**
+     * The signed-in user, or null when the request is anonymous.
+     *
+     * <p>Connections belong to a user, so every request that reads or writes them
+     * starts here rather than trusting an id from the browser.</p>
+     */
+    public User current() {
+        Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+        if (authentication == null || authentication.getName() == null) {
+            return null;
+        }
+        return findByEmail(authentication.getName());
     }
 }

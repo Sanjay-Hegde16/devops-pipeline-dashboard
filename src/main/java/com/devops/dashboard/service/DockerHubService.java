@@ -28,9 +28,9 @@ import java.util.Map;
 /**
  * Reads image tags from Docker Hub.
  *
- * <p>{@code docker.repository} accepts a comma separated list, so several
- * images built by the same pipeline can be shown together. A Docker Hub
- * personal access token in {@code docker.token} unlocks private repositories.</p>
+ * <p>As with Jenkins, every read takes the {@link RegistryTarget} to use, so the
+ * startup configuration and the accounts users connect in the browser go through
+ * the same code. A personal access token unlocks private repositories.</p>
  */
 @Service
 public class DockerHubService {
@@ -59,35 +59,71 @@ public class DockerHubService {
                 .build();
     }
 
+    public RegistryTarget configuredTarget() {
+        return new RegistryTarget(username, repositories, token, maxTags);
+    }
+
+    public int defaultMaxTags() {
+        return maxTags;
+    }
+
     public boolean isConfigured() {
-        return hasText(username) && hasText(repositories);
+        return configuredTarget().isConfigured();
     }
 
     public SourceStatus getStatus() {
-        if (!isConfigured()) {
-            return new SourceStatus("Docker Hub", false, "Not configured (set DOCKER_USERNAME and DOCKER_REPOSITORY)");
+        return getStatus(configuredTarget());
+    }
+
+    public List<DockerImage> getImages() {
+        return getImages(configuredTarget());
+    }
+
+    // ------------------------------------------------------------------
+    // target driven reads
+    // ------------------------------------------------------------------
+
+    public SourceStatus getStatus(RegistryTarget target) {
+        if (target == null || !target.isConfigured()) {
+            return new SourceStatus("Docker Hub", false, "Not connected");
         }
-        boolean reachable = !getImages().isEmpty();
+        boolean reachable = !getImages(target).isEmpty();
         return new SourceStatus("Docker Hub", reachable,
-                reachable ? username + "/" + repositories : "No tags returned for " + username + "/" + repositories);
+                reachable ? target.describe() : "No tags returned for " + target.describe());
+    }
+
+    /**
+     * Checks one Docker Hub account.
+     *
+     * @return null when tags came back, otherwise the reason they did not
+     */
+    public String verify(RegistryTarget target) {
+        if (target == null || !target.isConfigured()) {
+            return "A Docker Hub user and at least one repository are required.";
+        }
+        if (getImages(target).isEmpty()) {
+            return "No tags were returned for " + target.describe()
+                    + ". Check the names, and add an access token for a private repository.";
+        }
+        return null;
     }
 
     @SuppressWarnings("unchecked")
-    public List<DockerImage> getImages() {
-        if (!isConfigured()) {
+    public List<DockerImage> getImages(RegistryTarget target) {
+        if (target == null || !target.isConfigured()) {
             return Collections.emptyList();
         }
 
         List<DockerImage> images = new ArrayList<>();
-        for (String repository : repositories.split(",")) {
+        for (String repository : target.repositories().split(",")) {
             String repo = repository.trim();
             if (repo.isEmpty()) {
                 continue;
             }
             String url = String.format("%s/%s/%s/tags?page_size=%d&ordering=last_updated",
-                    HUB_API, username.trim(), repo, Math.max(1, maxTags));
+                    HUB_API, target.owner(), repo, target.tags());
 
-            Map<String, Object> body = get(url);
+            Map<String, Object> body = get(target, url);
             if (body == null) {
                 continue;
             }
@@ -102,7 +138,7 @@ public class DockerHubService {
                 Map<String, Object> tag = (Map<String, Object>) tagObject;
                 DockerImage image = new DockerImage();
                 image.setId(null);
-                image.setImageName(username.trim() + "/" + repo);
+                image.setImageName(target.owner() + "/" + repo);
                 image.setTag(String.valueOf(tag.get("name")));
 
                 long sizeBytes = tag.get("full_size") instanceof Number
@@ -128,13 +164,13 @@ public class DockerHubService {
         return images;
     }
 
-    @SuppressWarnings("unchecked")
-    private Map<String, Object> get(String url) {
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private Map<String, Object> get(RegistryTarget target, String url) {
         try {
             HttpHeaders headers = new HttpHeaders();
             headers.setAccept(Collections.singletonList(MediaType.APPLICATION_JSON));
-            if (hasText(token)) {
-                headers.set(HttpHeaders.AUTHORIZATION, "Bearer " + token.trim());
+            if (target.token() != null && !target.token().trim().isEmpty()) {
+                headers.set(HttpHeaders.AUTHORIZATION, "Bearer " + target.token().trim());
             }
             ResponseEntity<Map> response = restTemplate.exchange(url, HttpMethod.GET,
                     new HttpEntity<>(headers), Map.class);
@@ -145,9 +181,5 @@ public class DockerHubService {
             log.debug("Docker Hub request failed for {}: {}", url, e.getMessage());
         }
         return null;
-    }
-
-    private boolean hasText(String value) {
-        return value != null && !value.trim().isEmpty();
     }
 }

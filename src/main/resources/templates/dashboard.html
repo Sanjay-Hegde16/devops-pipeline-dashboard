@@ -65,6 +65,10 @@
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
                 <span>Events</span>
             </button>
+            <button class="nav-item" data-tab="connections">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M9 7H7a5 5 0 000 10h2M15 7h2a5 5 0 010 10h-2M8 12h8"/></svg>
+                <span>Connections</span>
+            </button>
         </nav>
 
         <div class="sidebar-foot">
@@ -325,6 +329,166 @@
                     <ol class="timeline" id="events-list"></ol>
                 </article>
             </section>
+
+            <!-- ── connections ── -->
+            <section class="tab" id="tab-connections">
+                <div class="banner banner-error" id="secret-warning" hidden>
+                    APP_SECRET_KEY is not set on the server, so anything saved here is encrypted with a key that
+                    only lasts until the next restart. Set it to keep connections working across restarts.
+                </div>
+
+                <article class="card">
+                    <header class="card-head">
+                        <h2>Your connections</h2>
+                        <span class="hint">The active connection of each kind is what the dashboard reads</span>
+                    </header>
+                    <div class="conn-list" id="connections-list"></div>
+                </article>
+
+                <div class="split">
+                    <!-- Kubernetes -->
+                    <article class="card">
+                        <header class="card-head">
+                            <h2>Add a Kubernetes cluster</h2>
+                            <span class="hint">Pods, logs, events and nodes</span>
+                        </header>
+
+                        <div class="seg" id="cluster-mode" role="group" aria-label="How to connect">
+                            <button type="button" class="seg-btn is-active" data-mode="TOKEN"
+                                    aria-pressed="true">API URL and token</button>
+                            <button type="button" class="seg-btn" data-mode="KUBECONFIG"
+                                    aria-pressed="false">kubeconfig file</button>
+                        </div>
+
+                        <form class="conn-form" id="form-cluster" autocomplete="off">
+                            <div class="form-row">
+                                <label for="cluster-name">Name</label>
+                                <input type="text" id="cluster-name" placeholder="staging cluster">
+                            </div>
+
+                            <div data-mode-panel="TOKEN">
+                                <div class="form-row">
+                                    <label for="cluster-api-url">API server URL</label>
+                                    <input type="url" id="cluster-api-url" placeholder="https://10.0.1.20:6443">
+                                </div>
+                                <div class="form-row">
+                                    <label for="cluster-token">Service account token</label>
+                                    <textarea id="cluster-token" rows="3"
+                                              placeholder="kubectl create token dashboard-reader -n devops"></textarea>
+                                </div>
+                                <details class="form-more">
+                                    <summary>Certificate options</summary>
+                                    <div class="form-row">
+                                        <label for="cluster-ca">Cluster CA certificate (PEM)</label>
+                                        <textarea id="cluster-ca" rows="3"
+                                                  placeholder="-----BEGIN CERTIFICATE-----"></textarea>
+                                    </div>
+                                    <label class="check">
+                                        <input type="checkbox" id="cluster-insecure">
+                                        <span>Skip TLS verification (self-signed clusters only)</span>
+                                    </label>
+                                </details>
+                            </div>
+
+                            <div data-mode-panel="KUBECONFIG" hidden>
+                                <div class="form-row">
+                                    <label for="cluster-file">kubeconfig file</label>
+                                    <input type="file" id="cluster-file" accept=".yaml,.yml,.conf,.config,text/*">
+                                </div>
+                                <div class="form-row">
+                                    <label for="cluster-context">Context <span class="muted">(optional)</span></label>
+                                    <input type="text" id="cluster-context" placeholder="current-context">
+                                </div>
+                                <p class="form-note">The file is read on the server and stored encrypted. Configs that
+                                    authenticate through an external helper (EKS, GKE and AKS exec blocks) will not
+                                    work: use a service account token for those.</p>
+                            </div>
+
+                            <div class="form-row">
+                                <label for="cluster-namespace">Namespace <span class="muted">(optional)</span></label>
+                                <input type="text" id="cluster-namespace" placeholder="devops, or all">
+                            </div>
+
+                            <button type="submit" class="btn btn-primary btn-block">Save cluster</button>
+                        </form>
+                    </article>
+
+                    <!-- Jenkins and registry -->
+                    <div class="stack">
+                        <article class="card">
+                            <header class="card-head">
+                                <h2>Add Jenkins</h2>
+                                <span class="hint">Build history and failures</span>
+                            </header>
+                            <form class="conn-form" id="form-jenkins" autocomplete="off">
+                                <div class="form-row">
+                                    <label for="jenkins-name">Name</label>
+                                    <input type="text" id="jenkins-name" placeholder="build server">
+                                </div>
+                                <div class="form-row">
+                                    <label for="jenkins-url">Jenkins URL</label>
+                                    <input type="url" id="jenkins-url" placeholder="http://10.0.1.15:8080">
+                                </div>
+                                <div class="form-row">
+                                    <label for="jenkins-user">User</label>
+                                    <input type="text" id="jenkins-user" placeholder="sanjay">
+                                </div>
+                                <div class="form-row">
+                                    <label for="jenkins-token">API token</label>
+                                    <input type="password" id="jenkins-token" placeholder="not the account password">
+                                </div>
+                                <div class="form-row">
+                                    <label for="jenkins-jobs">Jobs <span class="muted">(optional)</span></label>
+                                    <input type="text" id="jenkins-jobs" placeholder="empty reads every visible job">
+                                </div>
+                                <button type="submit" class="btn btn-primary btn-block">Save Jenkins</button>
+                            </form>
+                        </article>
+
+                        <article class="card">
+                            <header class="card-head">
+                                <h2>Add Docker Hub</h2>
+                                <span class="hint">Image tags and sizes</span>
+                            </header>
+                            <form class="conn-form" id="form-registry" autocomplete="off">
+                                <div class="form-row">
+                                    <label for="registry-name">Name</label>
+                                    <input type="text" id="registry-name" placeholder="images">
+                                </div>
+                                <div class="form-row">
+                                    <label for="registry-user">Docker Hub user</label>
+                                    <input type="text" id="registry-user" placeholder="sanjayhegde16">
+                                </div>
+                                <div class="form-row">
+                                    <label for="registry-repos">Repositories</label>
+                                    <input type="text" id="registry-repos" placeholder="devops-dashboard, api">
+                                </div>
+                                <div class="form-row">
+                                    <label for="registry-token">Access token <span class="muted">(private repos)</span></label>
+                                    <input type="password" id="registry-token" placeholder="optional">
+                                </div>
+                                <button type="submit" class="btn btn-primary btn-block">Save registry</button>
+                            </form>
+                        </article>
+                    </div>
+                </div>
+
+                <article class="card">
+                    <header class="card-head">
+                        <h2>Making a read-only cluster token</h2>
+                        <span class="hint">The dashboard only ever reads</span>
+                    </header>
+                    <pre class="terminal terminal-static">kubectl create serviceaccount dashboard-reader -n devops
+kubectl create clusterrole dashboard-reader \
+  --verb=get,list --resource=pods,pods/log,deployments,nodes,namespaces,events
+kubectl create clusterrolebinding dashboard-reader \
+  --clusterrole=dashboard-reader --serviceaccount=devops:dashboard-reader
+kubectl create token dashboard-reader -n devops --duration=8760h
+
+# API server URL for the field above
+kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}'</pre>
+                </article>
+            </section>
         </div>
     </main>
 </div>
@@ -336,6 +500,21 @@
             <div class="dots"><i></i><i></i><i></i></div>
             <h3 id="log-title">Logs</h3>
             <div class="modal-tools">
+                <span class="tag tag-good is-live" id="log-live" hidden>following</span>
+                <label class="field field-select" id="log-container-field" hidden>
+                    <span class="field-label">Container</span>
+                    <select id="log-container"></select>
+                </label>
+                <label class="field field-select" id="log-tail-field" hidden>
+                    <span class="field-label">Tail</span>
+                    <select id="log-tail">
+                        <option value="200" selected>200</option>
+                        <option value="500">500</option>
+                        <option value="1000">1000</option>
+                        <option value="5000">5000</option>
+                    </select>
+                </label>
+                <button class="btn btn-ghost btn-sm" id="log-follow" hidden>Follow</button>
                 <input class="search" type="search" id="log-search" placeholder="Find in logs">
                 <button class="btn btn-ghost btn-sm" id="log-wrap">Wrap</button>
                 <button class="btn btn-ghost btn-sm" id="log-copy">Copy</button>

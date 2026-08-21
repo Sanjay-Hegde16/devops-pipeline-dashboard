@@ -29,9 +29,10 @@ import java.util.Map;
 /**
  * Reads build history from Jenkins.
  *
- * <p>One or more jobs can be listed in {@code jenkins.job} (comma separated).
- * If the property is empty the service asks Jenkins for the jobs it can see and
- * reads the most recent builds of each.</p>
+ * <p>Every method takes the {@link JenkinsTarget} to read, so the same service
+ * serves the instance configured at startup and whatever instances users connect
+ * through the dashboard. The no-argument overloads use the startup configuration
+ * ({@code jenkins.url} and friends).</p>
  */
 @Service
 public class JenkinsService {
@@ -66,54 +67,91 @@ public class JenkinsService {
                 .build();
     }
 
+    /** The instance configured through properties or environment variables. */
+    public JenkinsTarget configuredTarget() {
+        return new JenkinsTarget(jenkinsUrl, username, token, jobs, maxBuilds);
+    }
+
+    public int defaultMaxBuilds() {
+        return maxBuilds;
+    }
+
     public boolean isConfigured() {
-        return hasText(jenkinsUrl);
+        return configuredTarget().isConfigured();
     }
 
     public SourceStatus getStatus() {
-        if (!isConfigured()) {
-            return new SourceStatus("Jenkins", false, "Not configured (set JENKINS_URL)");
-        }
-        Map<String, Object> root = get(baseUrl() + "/api/json?tree=jobs[name]");
-        if (root == null) {
-            return new SourceStatus("Jenkins", false, "Cannot reach " + baseUrl());
-        }
-        return new SourceStatus("Jenkins", true, baseUrl());
+        return getStatus(configuredTarget());
     }
 
     public List<Pipeline> getBuilds() {
-        if (!isConfigured()) {
+        return getBuilds(configuredTarget());
+    }
+
+    // ------------------------------------------------------------------
+    // target driven reads
+    // ------------------------------------------------------------------
+
+    public SourceStatus getStatus(JenkinsTarget target) {
+        if (target == null || !target.isConfigured()) {
+            return new SourceStatus("Jenkins", false, "Not connected");
+        }
+        Map<String, Object> root = get(target, target.root() + "/api/json?tree=jobs[name]");
+        if (root == null) {
+            return new SourceStatus("Jenkins", false, "Cannot reach " + target.root());
+        }
+        return new SourceStatus("Jenkins", true, target.root());
+    }
+
+    /**
+     * Checks one Jenkins instance.
+     *
+     * @return null when Jenkins answered, otherwise the reason it did not
+     */
+    public String verify(JenkinsTarget target) {
+        if (target == null || !target.isConfigured()) {
+            return "A Jenkins URL is required.";
+        }
+        Map<String, Object> root = get(target, target.root() + "/api/json?tree=jobs[name]");
+        if (root == null) {
+            return "Jenkins at " + target.root() + " could not be read. Check the URL, the user and the API token.";
+        }
+        return null;
+    }
+
+    public List<Pipeline> getBuilds(JenkinsTarget target) {
+        if (target == null || !target.isConfigured()) {
             return Collections.emptyList();
         }
-        List<String> jobNames = resolveJobNames();
+        List<String> jobNames = resolveJobNames(target);
         if (jobNames.isEmpty()) {
             return Collections.emptyList();
         }
 
         List<Pipeline> pipelines = new ArrayList<>();
         for (String job : jobNames) {
-            pipelines.addAll(buildsForJob(job));
+            pipelines.addAll(buildsForJob(target, job));
         }
         pipelines.sort(Comparator.comparing(Pipeline::getTimestamp,
                 Comparator.nullsLast(Comparator.reverseOrder())));
-        if (pipelines.size() > maxBuilds) {
-            return new ArrayList<>(pipelines.subList(0, maxBuilds));
+        if (pipelines.size() > target.builds()) {
+            return new ArrayList<>(pipelines.subList(0, target.builds()));
         }
         return pipelines;
     }
 
     @SuppressWarnings("unchecked")
-    private List<String> resolveJobNames() {
-        if (hasText(jobs)) {
+    private List<String> resolveJobNames(JenkinsTarget target) {
+        if (hasText(target.jobs())) {
             List<String> names = new ArrayList<>();
-            for (String job : jobs.split(",")) {
+            for (String job : target.jobs().split(",")) {
                 if (hasText(job)) {
                     names.add(job.trim());
                 }
             }
             return names;
         }
-        Map<String, Object> root = get(baseUrl() + "/api/json?tree=jobs[name]");
+        Map<String, Object> root = get(target, target.root() + "/api/json?tree=jobs[name]");
         List<String> names = new ArrayList<>();
         if (root != null && root.get("jobs") instanceof List) {
             for (Object jobObject : (List<Object>) root.get("jobs")) {
@@ -129,11 +167,11 @@ public class JenkinsService {
     }
 
     @SuppressWarnings("unchecked")
-    private List<Pipeline> buildsForJob(String job) {
+    private List<Pipeline> buildsForJob(JenkinsTarget target, String job) {
         // No {0,n} range in the tree query: RestTemplate would read the braces as
         // URI template variables. The list is trimmed below instead.
-        String url = String.format("%s/job/%s/api/json?tree=%s", baseUrl(), encodeJobPath(job), BUILD_TREE);
-        Map<String, Object> root = get(url);
+        String url = String.format("%s/job/%s/api/json?tree=%s", target.root(), encodeJobPath(job), BUILD_TREE);
+        Map<String, Object> root = get(target, url);
         if (root == null) {
             return Collections.emptyList();
         }
@@ -148,7 +186,7 @@ public class JenkinsService {
             if (!(buildObject instanceof Map)) {
                 continue;
             }
-            if (pipelines.size() >= Math.max(1, maxBuilds)) {
+            if (pipelines.size() >= target.builds()) {
                 break;
             }
             Map<String, Object> build = (Map<String, Object>) buildObject;
@@ -224,12 +262,12 @@ public class JenkinsService {
         return "unknown";
     }
 
-    @SuppressWarnings("unchecked")
-    private Map<String, Object> get(String url) {
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private Map<String, Object> get(JenkinsTarget target, String url) {
         try {
             HttpHeaders headers = new HttpHeaders();
-            if (hasText(username) && hasText(token)) {
-                String auth = username.trim() + ":" + token.trim();
+            if (target.hasCredentials()) {
+                String auth = target.username().trim() + ":" + target.token().trim();
                 headers.set(HttpHeaders.AUTHORIZATION, "Basic "
                         + Base64.getEncoder().encodeToString(auth.getBytes(StandardCharsets.UTF_8)));
             }
@@ -259,11 +297,6 @@ public class JenkinsService {
             path.append(parts[i]);
         }
         return path.toString();
-    }
-
-    private String baseUrl() {
-        String url = jenkinsUrl.trim();
-        return url.endsWith("/") ? url.substring(0, url.length() - 1) : url;
     }
 
     @SuppressWarnings("unchecked")

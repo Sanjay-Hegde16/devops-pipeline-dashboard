@@ -43,11 +43,64 @@ Open <http://localhost:8085>. Sign in with `admin@devops.com` / `admin123`
 
 The dashboard looks for a cluster in this order:
 
-1. `k8s.api-url` + `k8s.token` (explicit configuration)
-2. the in-cluster service account at `/var/run/secrets/kubernetes.io/serviceaccount`
-3. `k8s.kubeconfig`, then `$KUBECONFIG`, then `~/.kube/config`
+1. the connection the signed-in user saved on the **Connections** page
+2. `k8s.api-url` + `k8s.token` (explicit configuration)
+3. the in-cluster service account at `/var/run/secrets/kubernetes.io/serviceaccount`
+4. `k8s.kubeconfig`, then `$KUBECONFIG`, then `~/.kube/config`
 
 So on a laptop with a working `kubectl`, it connects with no configuration at all.
+
+---
+
+## Connecting your own cluster from the browser
+
+Nothing has to be configured before startup. Sign in, open **Connections**, and
+point the dashboard at what you actually run:
+
+- **Kubernetes** — either an API server URL with a service account token, or a
+  kubeconfig file you upload. Pods, logs, events and nodes come from it.
+- **Jenkins** — URL, user and API token. Build history and failures come from it.
+- **Docker Hub** — user and repositories, with an access token for private ones.
+
+Each connection belongs to the account that created it, and each account sees its
+own data: two developers signed into the same instance read their own clusters.
+The connection marked *in use* is the one being read; **Test** checks it against
+the real system and reports what came back.
+
+A read-only token is enough:
+
+```bash
+kubectl create serviceaccount dashboard-reader -n devops
+kubectl create clusterrole dashboard-reader \
+  --verb=get,list --resource=pods,pods/log,deployments,nodes,namespaces,events
+kubectl create clusterrolebinding dashboard-reader \
+  --clusterrole=dashboard-reader --serviceaccount=devops:dashboard-reader
+kubectl create token dashboard-reader -n devops --duration=8760h
+
+# the API server URL for the form
+kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}'
+```
+
+Tokens and uploaded kubeconfigs are encrypted with AES-GCM before they are
+stored, using `APP_SECRET_KEY`. **Set it**, or a key is generated per run and
+saved connections stop working after a restart — the Connections page says so
+when that is the case:
+
+```bash
+export APP_SECRET_KEY=$(openssl rand -base64 32)
+```
+
+Kubeconfigs that authenticate through an external helper (the `exec` blocks EKS,
+GKE and AKS write) cannot be used, because the dashboard will not run a binary
+to get a credential. Use a service account token for those clusters.
+
+### Live logs
+
+The Logs button on any pod opens the log console. **Follow** streams new lines as
+they are written, the equivalent of `kubectl logs -f`, over Server-Sent Events;
+the container picker and tail size apply to both the one-shot read and the
+stream. Errors, warnings and startup lines are highlighted, and the buffer is
+capped so a chatty pod cannot grow the tab without limit.
 
 ### With Docker Compose
 
@@ -146,8 +199,16 @@ The UI is a thin client over these endpoints; all of them require a session.
 | GET | `/api/cluster` | connection mode, version, node counts, namespaces |
 | GET | `/api/namespaces`, `/api/nodes` | cluster inventory |
 | GET | `/api/deployments`, `/api/pods`, `/api/pipelines`, `/api/images` | individual sections |
-| GET | `/api/pods/{name}/logs?namespace=` | pod logs |
+| GET | `/api/pods/{name}/logs?namespace=&container=&tail=&previous=` | pod logs, plus the pod's container names |
+| GET | `/api/pods/{name}/logs/stream?namespace=&container=&tail=` | following log stream (Server-Sent Events: `line`, `end`, `error`) |
 | GET | `/api/deployments/{name}/logs?namespace=` | logs of the first pod of a deployment |
+| GET | `/api/connections` | the signed-in user's connections (never their secrets) |
+| POST | `/api/connections` | add a cluster, Jenkins or registry connection |
+| POST | `/api/connections/kubeconfig` | add a cluster by uploading a kubeconfig |
+| PUT | `/api/connections/{id}` | edit one; a blank secret keeps the stored one |
+| POST | `/api/connections/{id}/test` | check it against the real system |
+| POST | `/api/connections/{id}/activate` | make it the one being read |
+| DELETE | `/api/connections/{id}` | remove it |
 | GET | `/api/alerts`, `/api/events`, `/api/stats` | derived views |
 | POST | `/api/alerts/{id}/resolve` | resolve a demo alert (admin only) |
 | POST | `/api/refresh` | drop the cluster read cache |

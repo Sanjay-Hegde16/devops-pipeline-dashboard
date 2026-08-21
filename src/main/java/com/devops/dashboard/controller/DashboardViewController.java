@@ -1,7 +1,7 @@
 package com.devops.dashboard.controller;
 
 import com.devops.dashboard.model.User;
-import com.devops.dashboard.service.KubernetesService;
+import com.devops.dashboard.service.IntegrationService;
 import com.devops.dashboard.service.UserService;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -17,11 +17,11 @@ import org.springframework.web.bind.annotation.GetMapping;
 public class DashboardViewController {
 
     private final UserService userService;
-    private final KubernetesService kubernetesService;
+    private final IntegrationService integrationService;
 
-    public DashboardViewController(UserService userService, KubernetesService kubernetesService) {
+    public DashboardViewController(UserService userService, IntegrationService integrationService) {
         this.userService = userService;
-        this.kubernetesService = kubernetesService;
+        this.integrationService = integrationService;
     }
 
     @GetMapping("/")
@@ -35,7 +35,9 @@ public class DashboardViewController {
         }
 
         model.addAttribute("currentUser", currentUser);
-        model.addAttribute("defaultNamespace", kubernetesService.getDefaultNamespace());
+        // The namespace to open on comes from this user's own cluster when they have one.
+        model.addAttribute("defaultNamespace",
+                integrationService.clusterClient(currentUser).getDefaultNamespace());
         return "dashboard";
     }
 }

@@ -111,6 +111,61 @@ public class KubeConnectionFactory {
     }
 
     // ------------------------------------------------------------------
+    // connections supplied at runtime (a user saving one in the browser)
+    // ------------------------------------------------------------------
+
+    /**
+     * Builds a connection from an API server URL and a bearer token, the pair a
+     * developer can produce with {@code kubectl create token}.
+     *
+     * @param caCertPem optional PEM bundle used to verify the API server
+     * @param label     shown in the UI as the origin of the credentials
+     */
+    public KubeConnection fromApiToken(String apiUrl, String bearerToken, String caCertPem,
+                                       boolean skipTlsVerify, String namespace, String label) {
+        if (!hasText(apiUrl)) {
+            return KubeConnection.disabled("An API server URL is required.");
+        }
+        try {
+            byte[] ca = hasText(caCertPem) ? caCertPem.getBytes(StandardCharsets.UTF_8) : null;
+            SSLContext ssl = skipTlsVerify ? trustEverything(null, null) : buildSslContext(ca, null, null);
+            String auth = hasText(bearerToken) ? "Bearer " + bearerToken.trim() : null;
+            String ns = hasText(namespace) ? namespace.trim() : "default";
+            return KubeConnection.connected(KubeConnection.Mode.EXPLICIT, apiUrl.trim(), ns, auth, ssl,
+                    hasText(label) ? label : apiUrl.trim());
+        } catch (Exception e) {
+            return KubeConnection.disabled(reason(e));
+        }
+    }
+
+    /**
+     * Builds a connection from the text of a kubeconfig file, as uploaded through
+     * the browser. Only material embedded in the file is used: {@code *-data}
+     * fields and absolute paths that happen to exist on this host. Relative file
+     * references cannot be resolved because the file has no directory here.
+     */
+    public KubeConnection fromKubeconfigText(String kubeconfig, String context, String namespace,
+                                             boolean skipTlsVerify, String label) {
+        if (!hasText(kubeconfig)) {
+            return KubeConnection.disabled("The kubeconfig file was empty.");
+        }
+        try {
+            Map<String, Object> root = new Yaml().load(kubeconfig);
+            if (root == null) {
+                return KubeConnection.disabled("The kubeconfig file could not be parsed as YAML.");
+            }
+            return fromKubeconfigTree(root, context, namespace, skipTlsVerify, null,
+                    hasText(label) ? label : "uploaded kubeconfig");
+        } catch (Exception e) {
+            return KubeConnection.disabled(reason(e));
+        }
+    }
+
+    private String reason(Exception e) {
+        return e.getMessage() == null ? e.toString() : e.getMessage();
+    }
+
+    // ------------------------------------------------------------------
     // connection modes
     // ------------------------------------------------------------------
 
@@ -140,7 +195,6 @@ public class KubeConnectionFactory {
                 "Bearer " + bearer, ssl, "in-cluster service account");
     }
 
-    @SuppressWarnings("unchecked")
     private KubeConnection fromKubeconfig(Path path) throws Exception {
         Map<String, Object> root;
         try (InputStream in = Files.newInputStream(path)) {
@@ -149,20 +203,38 @@ public class KubeConnectionFactory {
         if (root == null) {
             return KubeConnection.disabled("Kubeconfig " + path + " is empty.");
         }
+        return fromKubeconfigTree(root, contextOverride, namespaceOverride, insecure, path, null);
+    }
 
-        String contextName = hasText(contextOverride) ? contextOverride : asString(root.get("current-context"));
+    /**
+     * Resolves one context out of a parsed kubeconfig.
+     *
+     * @param source where the file came from, used in messages and to resolve
+     *               relative certificate paths; null when the content was uploaded
+     * @param label  overrides the origin shown in the UI; null derives it from {@code source}
+     */
+    @SuppressWarnings("unchecked")
+    private KubeConnection fromKubeconfigTree(Map<String, Object> root, String wantedContext,
+                                              String wantedNamespace, boolean skipTlsVerify,
+                                              Path source, String label) throws Exception {
+        String origin = source == null ? "the kubeconfig" : "kubeconfig " + source;
+
+        String contextName = hasText(wantedContext) ? wantedContext.trim() : asString(root.get("current-context"));
         if (!hasText(contextName)) {
-            return KubeConnection.disabled("Kubeconfig " + path + " has no current-context.");
+            return KubeConnection.disabled(capitalise(origin) + " has no current-context, so it is not clear which "
+                    + "cluster to use. Name a context explicitly.");
         }
 
         Map<String, Object> context = named((List<Object>) root.get("contexts"), contextName, "context");
         if (context == null) {
-            return KubeConnection.disabled("Context '" + contextName + "' was not found in " + path + ".");
+            return KubeConnection.disabled("Context '" + contextName + "' was not found in " + origin + ".");
         }
 
-        Map<String, Object> cluster = named((List<Object>) root.get("clusters"), asString(context.get("cluster")), "cluster");
+        Map<String, Object> cluster = named((List<Object>) root.get("clusters"),
+                asString(context.get("cluster")), "cluster");
         if (cluster == null) {
-            return KubeConnection.disabled("Cluster '" + context.get("cluster") + "' was not found in " + path + ".");
+            return KubeConnection.disabled("Cluster '" + context.get("cluster") + "' was not found in "
+                    + origin + ".");
         }
         Map<String, Object> user = named((List<Object>) root.get("users"), asString(context.get("user")), "user");
 
@@ -171,10 +243,10 @@ public class KubeConnectionFactory {
             return KubeConnection.disabled("Cluster '" + context.get("cluster") + "' has no server URL.");
         }
 
-        boolean skipTls = insecure || Boolean.TRUE.equals(cluster.get("insecure-skip-tls-verify"));
+        boolean skipTls = skipTlsVerify || Boolean.TRUE.equals(cluster.get("insecure-skip-tls-verify"));
         byte[] ca = null;
         if (!skipTls) {
-            ca = materialFrom(cluster, "certificate-authority-data", "certificate-authority", path);
+            ca = materialFrom(cluster, "certificate-authority-data", "certificate-authority", source);
         }
 
         String authHeader = null;
@@ -183,9 +255,10 @@ public class KubeConnectionFactory {
 
         if (user != null) {
             if (user.containsKey("exec") || user.containsKey("auth-provider")) {
-                return KubeConnection.disabled("User '" + context.get("user") + "' in " + path
+                return KubeConnection.disabled("User '" + context.get("user") + "' in " + origin
                         + " authenticates through an external helper (exec/auth-provider), which this dashboard "
-                        + "cannot run. Create a service account token and set k8s.api-url and k8s.token instead.");
+                        + "cannot run. Create a service account token and connect with an API URL and token "
+                        + "instead.");
             }
             String userToken = asString(user.get("token"));
             if (hasText(userToken)) {
@@ -194,17 +267,21 @@ public class KubeConnectionFactory {
                 String basic = asString(user.get("username")) + ":" + nullToEmpty(asString(user.get("password")));
                 authHeader = "Basic " + Base64.getEncoder().encodeToString(basic.getBytes(StandardCharsets.UTF_8));
             } else {
-                clientCert = materialFrom(user, "client-certificate-data", "client-certificate", path);
-                clientKey = materialFrom(user, "client-key-data", "client-key", path);
+                clientCert = materialFrom(user, "client-certificate-data", "client-certificate", source);
+                clientKey = materialFrom(user, "client-key-data", "client-key", source);
             }
         }
 
         if (authHeader == null && clientCert == null) {
-            return KubeConnection.disabled("User '" + context.get("user") + "' in " + path
-                    + " has no token, password or client certificate.");
+            String extra = source == null
+                    ? " Certificates referenced as file paths cannot be read from an uploaded file: use a "
+                    + "kubeconfig with embedded credentials, or connect with an API URL and token."
+                    : "";
+            return KubeConnection.disabled("User '" + (context.get("user") == null ? "?" : context.get("user"))
+                    + "' in " + origin + " has no token, password or client certificate." + extra);
         }
 
-        String ns = hasText(namespaceOverride) ? namespaceOverride : asString(context.get("namespace"));
+        String ns = hasText(wantedNamespace) ? wantedNamespace.trim() : asString(context.get("namespace"));
         if (!hasText(ns)) {
             ns = "default";
         }
@@ -213,8 +290,45 @@ public class KubeConnectionFactory {
                 ? trustEverything(clientCert, clientKey)
                 : buildSslContext(ca, clientCert, clientKey);
 
-        return KubeConnection.connected(KubeConnection.Mode.KUBECONFIG, server, ns, authHeader, ssl,
-                path + " (context " + contextName + ")");
+        String originLabel = label != null ? label + " (context " + contextName + ")"
+                : source + " (context " + contextName + ")";
+        return KubeConnection.connected(KubeConnection.Mode.KUBECONFIG, server, ns, authHeader, ssl, originLabel);
+    }
+
+    /** Context names read out of a kubeconfig, so the UI can offer them. */
+    @SuppressWarnings("unchecked")
+    public List<String> contextNames(String kubeconfig) {
+        List<String> names = new ArrayList<>();
+        if (!hasText(kubeconfig)) {
+            return names;
+        }
+        try {
+            Map<String, Object> root = new Yaml().load(kubeconfig);
+            if (root == null) {
+                return names;
+            }
+            Object contexts = root.get("contexts");
+            if (contexts instanceof List) {
+                for (Object entry : (List<Object>) contexts) {
+                    if (entry instanceof Map) {
+                        String name = asString(((Map<String, Object>) entry).get("name"));
+                        if (hasText(name)) {
+                            names.add(name);
+                        }
+                    }
+                }
+            }
+        } catch (Exception e) {
+            log.debug("Could not list kubeconfig contexts: {}", e.getMessage());
+        }
+        return names;
+    }
+
+    private String capitalise(String value) {
+        if (value == null || value.isEmpty()) {
+            return value;
+        }
+        return Character.toUpperCase(value.charAt(0)) + value.substring(1);
     }
 
     private Path findKubeconfig() {
@@ -422,7 +536,11 @@ public class KubeConnectionFactory {
         String file = asString(holder.get(fileKey));
         if (hasText(file)) {
             Path path = Paths.get(file);
-            if (!path.isAbsolute() && kubeconfig.getParent() != null) {
+            if (!path.isAbsolute()) {
+                // Relative paths only mean something next to the file they came from.
+                if (kubeconfig == null || kubeconfig.getParent() == null) {
+                    return null;
+                }
                 path = kubeconfig.getParent().resolve(file);
             }
             if (Files.exists(path)) {

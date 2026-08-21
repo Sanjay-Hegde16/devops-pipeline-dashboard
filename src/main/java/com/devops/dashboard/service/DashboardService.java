@@ -1,5 +1,6 @@
 package com.devops.dashboard.service;
 
+import com.devops.dashboard.k8s.ClusterClient;
 import com.devops.dashboard.model.Alert;
 import com.devops.dashboard.model.Deployment;
 import com.devops.dashboard.model.DeploymentLog;
@@ -7,6 +8,7 @@ import com.devops.dashboard.model.DockerImage;
 import com.devops.dashboard.model.Pipeline;
 import com.devops.dashboard.model.Pod;
 import com.devops.dashboard.model.TimelineEvent;
+import com.devops.dashboard.model.User;
 import com.devops.dashboard.model.dto.AlertView;
 import com.devops.dashboard.model.dto.ClusterEvent;
 import com.devops.dashboard.model.dto.ClusterInfo;
@@ -33,11 +35,12 @@ import java.util.Map;
 import java.util.Optional;
 
 /**
- * Assembles what the dashboard shows.
+ * Assembles what the dashboard shows for one signed-in user.
  *
- * <p>Live data wins whenever a cluster, Jenkins or Docker Hub is reachable. When
- * nothing is configured the seeded demo rows are served instead and the payload
- * is flagged {@code demo:true}, which the UI shows as a badge.</p>
+ * <p>Live data wins whenever that user has a reachable cluster, Jenkins or Docker
+ * Hub connection — their own if they saved one, otherwise whatever was configured
+ * at startup. When nothing is reachable the seeded demo rows are served instead
+ * and the payload is flagged {@code demo:true}, which the UI shows as a badge.</p>
  */
 @Service
 public class DashboardService {
@@ -52,7 +55,7 @@ public class DashboardService {
 
     private final JenkinsService jenkinsService;
     private final DockerHubService dockerHubService;
-    private final KubernetesService kubernetesService;
+    private final IntegrationService integrationService;
 
     @Value("${dashboard.alerts.restart-threshold:3}")
     private int restartThreshold;
@@ -69,7 +72,7 @@ public class DashboardService {
                             DeploymentLogRepository deploymentLogRepository,
                             JenkinsService jenkinsService,
                             DockerHubService dockerHubService,
-                            KubernetesService kubernetesService) {
+                            IntegrationService integrationService) {
         this.pipelineRepository = pipelineRepository;
         this.deploymentRepository = deploymentRepository;
         this.podRepository = podRepository;
@@ -79,35 +82,44 @@ public class DashboardService {
         this.deploymentLogRepository = deploymentLogRepository;
         this.jenkinsService = jenkinsService;
         this.dockerHubService = dockerHubService;
-        this.kubernetesService = kubernetesService;
+        this.integrationService = integrationService;
+    }
+
+    /** Resolves the cluster, Jenkins and registry this user's dashboard reads. */
+    public DashboardSources sourcesFor(User user) {
+        return new DashboardSources(
+                integrationService.clusterClient(user),
+                integrationService.jenkinsTarget(user),
+                integrationService.registryTarget(user));
     }
 
     // ------------------------------------------------------------------
     // one call the dashboard polls
     // ------------------------------------------------------------------
 
-    public Map<String, Object> getOverview(String namespace) {
-        ClusterInfo cluster = kubernetesService.getClusterInfo();
-        boolean liveCluster = cluster.isConnected();
+    public Map<String, Object> getOverview(String namespace, User user) {
+        DashboardSources sources = sourcesFor(user);
+        ClusterClient cluster = sources.cluster();
+
+        ClusterInfo clusterInfo = cluster.getClusterInfo();
+        boolean liveCluster = clusterInfo.isConnected();
 
         List<Deployment> deployments = liveCluster
-                ? kubernetesService.getDeployments(namespace) : deploymentRepository.findAll();
+                ? cluster.getDeployments(namespace) : deploymentRepository.findAll();
         List<Pod> pods = liveCluster
-                ? kubernetesService.getPods(namespace) : podRepository.findAll();
-        List<Pipeline> pipelines = getBuildHistory();
-        List<DockerImage> images = getImages();
-        List<NodeInfo> nodes = kubernetesService.getNodes();
-        List<ClusterEvent> events = getTimeline(namespace);
-        List<AlertView> alerts = getAlerts(namespace, deployments, pods, pipelines, nodes);
-
-        boolean demo = !liveCluster && !jenkinsService.isConfigured() && !dockerHubService.isConfigured();
+                ? cluster.getPods(namespace) : podRepository.findAll();
+        List<Pipeline> pipelines = getBuildHistory(sources);
+        List<DockerImage> images = getImages(sources);
+        List<NodeInfo> nodes = cluster.getNodes();
+        List<ClusterEvent> events = getTimeline(namespace, sources);
+        List<AlertView> alerts = getAlerts(sources, deployments, pods, pipelines, nodes);
 
         Map<String, Object> payload = new LinkedHashMap<>();
-        payload.put("demo", demo);
+        payload.put("demo", sources.isDemo());
         payload.put("liveCluster", liveCluster);
         payload.put("generatedAt", LocalDateTime.now());
-        payload.put("cluster", cluster);
-        payload.put("sources", sourceStatuses(cluster));
+        payload.put("cluster", clusterInfo);
+        payload.put("sources", sourceStatuses(clusterInfo, sources));
         payload.put("stats", buildStats(pipelines, pods, deployments, images, nodes));
         payload.put("deployments", deployments);
         payload.put("pods", pods);
@@ -116,80 +128,82 @@ public class DashboardService {
         payload.put("nodes", nodes);
         payload.put("alerts", alerts);
         payload.put("events", events);
+        // Everything the Connections page needs, so it rides along with the poll.
+        payload.put("connections", integrationService.listViews(user));
+        payload.put("secretsPersistent", integrationService.secretsSurviveRestart());
         return payload;
     }
 
-    public List<SourceStatus> sourceStatuses(ClusterInfo cluster) {
-        List<SourceStatus> sources = new ArrayList<>();
+    public List<SourceStatus> sourceStatuses(ClusterInfo cluster, DashboardSources sources) {
+        List<SourceStatus> statuses = new ArrayList<>();
         String detail;
         if (cluster.isConnected()) {
-            detail = cluster.getServer() + " (" + cluster.getMode().toLowerCase() + ")";
+            detail = cluster.getServer() + " (" + String.valueOf(cluster.getMode()).toLowerCase() + ")";
         } else {
-            detail = cluster.getError() == null ? "Not configured" : cluster.getError();
+            detail = cluster.getError() == null ? "Not connected" : cluster.getError();
         }
-        sources.add(new SourceStatus("Kubernetes", cluster.isConnected(), detail));
-        sources.add(jenkinsService.getStatus());
-        sources.add(dockerHubService.getStatus());
-        return sources;
+        statuses.add(new SourceStatus("Kubernetes", cluster.isConnected(), detail));
+        statuses.add(jenkinsService.getStatus(sources.jenkins()));
+        statuses.add(dockerHubService.getStatus(sources.registry()));
+        return statuses;
     }
 
     // ------------------------------------------------------------------
     // sections
     // ------------------------------------------------------------------
 
-    public List<Pipeline> getBuildHistory() {
-        List<Pipeline> live = jenkinsService.getBuilds();
+    public List<Pipeline> getBuildHistory(DashboardSources sources) {
+        List<Pipeline> live = jenkinsService.getBuilds(sources.jenkins());
         if (!live.isEmpty()) {
             return live;
         }
-        if (jenkinsService.isConfigured()) {
+        if (sources.isJenkinsConfigured()) {
             return new ArrayList<>();
         }
         return pipelineRepository.findAllByOrderByTimestampDesc();
     }
 
-    public List<Deployment> getDeployments(String namespace) {
-        if (kubernetesService.isConnected()) {
-            return kubernetesService.getDeployments(namespace);
+    public List<Deployment> getDeployments(String namespace, DashboardSources sources) {
+        if (sources.isClusterLive()) {
+            return sources.cluster().getDeployments(namespace);
         }
         return deploymentRepository.findAll();
     }
 
-    public List<Pod> getPods(String namespace) {
-        if (kubernetesService.isConnected()) {
-            return kubernetesService.getPods(namespace);
+    public List<Pod> getPods(String namespace, DashboardSources sources) {
+        if (sources.isClusterLive()) {
+            return sources.cluster().getPods(namespace);
         }
         return podRepository.findAll();
     }
 
-    public List<Pod> getPodsByDeployment(String namespace, Long deploymentId) {
-        List<Pod> pods = getPods(namespace);
+    public List<Pod> getPodsByDeployment(String namespace, Long deploymentId, DashboardSources sources) {
         List<Pod> matching = new ArrayList<>();
-        for (Pod pod : pods) {
+        for (Pod pod : getPods(namespace, sources)) {
             if (deploymentId.equals(pod.getDeploymentId())) {
                 matching.add(pod);
             }
         }
-        if (matching.isEmpty() && !kubernetesService.isConnected()) {
+        if (matching.isEmpty() && !sources.isClusterLive()) {
             return podRepository.findByDeploymentId(deploymentId);
         }
         return matching;
     }
 
-    public List<DockerImage> getImages() {
-        List<DockerImage> live = dockerHubService.getImages();
+    public List<DockerImage> getImages(DashboardSources sources) {
+        List<DockerImage> live = dockerHubService.getImages(sources.registry());
         if (!live.isEmpty()) {
             return live;
         }
-        if (dockerHubService.isConfigured()) {
+        if (sources.isRegistryConfigured()) {
             return new ArrayList<>();
         }
         return dockerImageRepository.findAllByOrderByCreatedAtDesc();
     }
 
-    public List<ClusterEvent> getTimeline(String namespace) {
-        if (kubernetesService.isConnected()) {
-            return kubernetesService.getEvents(namespace);
+    public List<ClusterEvent> getTimeline(String namespace, DashboardSources sources) {
+        if (sources.isClusterLive()) {
+            return sources.cluster().getEvents(namespace);
         }
         List<ClusterEvent> events = new ArrayList<>();
         for (TimelineEvent stored : timelineEventRepository.findAllByOrderByTimestampDesc()) {
@@ -207,11 +221,12 @@ public class DashboardService {
     }
 
     /** Logs for a deployment: first matching pod when live, seeded log text otherwise. */
-    public String getDeploymentLogs(String namespace, String deploymentName) {
-        if (kubernetesService.isConnected()) {
-            for (Pod pod : kubernetesService.getPods(namespace)) {
+    public String getDeploymentLogs(String namespace, String deploymentName, DashboardSources sources) {
+        if (sources.isClusterLive()) {
+            ClusterClient cluster = sources.cluster();
+            for (Pod pod : cluster.getPods(namespace)) {
                 if (pod.getName() != null && pod.getName().startsWith(deploymentName + "-")) {
-                    String logs = kubernetesService.getPodLogs(pod.getNamespace(), pod.getName());
+                    String logs = cluster.getPodLogs(pod.getNamespace(), pod.getName());
                     if (logs != null && !logs.isEmpty()) {
                         return "# pod " + pod.getName() + " (namespace " + pod.getNamespace() + ")\n" + logs;
                     }
@@ -232,29 +247,39 @@ public class DashboardService {
         return "No logs available for '" + deploymentName + "'.";
     }
 
-    public String getPodLogs(String namespace, String podName) {
-        if (kubernetesService.isConnected()) {
-            String logs = kubernetesService.getPodLogs(namespace, podName);
-            return logs == null ? "No logs returned for pod " + podName + "." : logs;
+    public String getPodLogs(String namespace, String podName, String container, int tailLines,
+                             boolean previous, DashboardSources sources) {
+        if (sources.isClusterLive()) {
+            String logs = sources.cluster().getPodLogs(namespace, podName, container, tailLines, previous);
+            return logs == null || logs.isEmpty() ? "No logs returned for pod " + podName + "." : logs;
         }
-        return "Pod logs need a live cluster connection. This dashboard is showing demo data.";
+        return "Pod logs need a live cluster. Open Connections and add a cluster to read real logs; "
+                + "the dashboard is showing demo data.";
+    }
+
+    /** Container names for the log viewer's picker. */
+    public List<String> getPodContainers(String namespace, String podName, DashboardSources sources) {
+        if (!sources.isClusterLive()) {
+            return List.of();
+        }
+        return sources.cluster().getPodContainers(namespace, podName);
     }
 
     // ------------------------------------------------------------------
     // alerts
     // ------------------------------------------------------------------
 
-    public List<AlertView> getAlerts(String namespace) {
-        List<Deployment> deployments = getDeployments(namespace);
-        List<Pod> pods = getPods(namespace);
-        return getAlerts(namespace, deployments, pods, getBuildHistory(), kubernetesService.getNodes());
+    public List<AlertView> getAlerts(String namespace, DashboardSources sources) {
+        List<Deployment> deployments = getDeployments(namespace, sources);
+        List<Pod> pods = getPods(namespace, sources);
+        return getAlerts(sources, deployments, pods, getBuildHistory(sources), sources.cluster().getNodes());
     }
 
-    private List<AlertView> getAlerts(String namespace, List<Deployment> deployments, List<Pod> pods,
+    private List<AlertView> getAlerts(DashboardSources sources, List<Deployment> deployments, List<Pod> pods,
                                       List<Pipeline> pipelines, List<NodeInfo> nodes) {
         List<AlertView> alerts = new ArrayList<>();
 
-        if (kubernetesService.isConnected()) {
+        if (sources.isClusterLive()) {
             for (Pod pod : pods) {
                 String status = pod.getStatus() == null ? "" : pod.getStatus().toUpperCase();
                 if (status.contains("CRASHLOOP")) {
@@ -314,7 +339,7 @@ public class DashboardService {
             }
         }
 
-        if (!kubernetesService.isConnected() && !jenkinsService.isConfigured()) {
+        if (!sources.isClusterLive() && !sources.isJenkinsConfigured()) {
             for (Alert stored : alertRepository.findByResolvedFalseOrderByCreatedAtDesc()) {
                 alerts.add(new AlertView(stored.getId(), stored.getMessage(), stored.getSeverity(),
                         "Demo data", null, stored.getCreatedAt(), true));
@@ -362,9 +387,9 @@ public class DashboardService {
     // stats
     // ------------------------------------------------------------------
 
-    public Map<String, Object> getStats(String namespace) {
-        return buildStats(getBuildHistory(), getPods(namespace), getDeployments(namespace),
-                getImages(), kubernetesService.getNodes());
+    public Map<String, Object> getStats(String namespace, DashboardSources sources) {
+        return buildStats(getBuildHistory(sources), getPods(namespace, sources),
+                getDeployments(namespace, sources), getImages(sources), sources.cluster().getNodes());
     }
 
     private Map<String, Object> buildStats(List<Pipeline> pipelines, List<Pod> pods,

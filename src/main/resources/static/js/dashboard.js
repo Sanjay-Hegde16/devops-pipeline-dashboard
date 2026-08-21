@@ -16,8 +16,21 @@
         data: null,
         logText: "",
         logName: "logs.txt",
-        isAdmin: (document.body.dataset.userRole || "") === "ROLE_ADMIN"
+        isAdmin: (document.body.dataset.userRole || "") === "ROLE_ADMIN",
+        // live log tail
+        logPod: null,       // { name, namespace } currently open, null for deployment logs
+        logStream: null,    // EventSource while following
+        // connections
+        connections: [],
+        connectionsKey: "",  // lets a poll skip rebuilding an unchanged list
+        connectionBusy: false,
+        editing: null        // { id, type } while an existing connection is being edited
     };
+
+    /* How many lines the viewer keeps while following, so a chatty pod cannot
+     * grow the page until the tab runs out of memory. Above the largest tail
+     * option, so choosing that tail does not start evicting immediately. */
+    var MAX_LOG_LINES = 8000;
 
     var TITLES = {
         overview: ["Overview", "Build, cluster and registry state in one place"],
@@ -26,7 +39,8 @@
         nodes: ["Nodes", "Cluster capacity and per-node usage"],
         images: ["Images", "Tags published to the container registry"],
         alerts: ["Alerts", "Conditions detected in the cluster and in builds"],
-        events: ["Events", "Recent Kubernetes events, newest first"]
+        events: ["Events", "Recent Kubernetes events, newest first"],
+        connections: ["Connections", "Point the dashboard at your own cluster, Jenkins and registry"]
     };
 
     /* ---------------------------------------------------------------- utils */
@@ -148,19 +162,54 @@
             });
     }
 
-    function apiPost(path) {
-        var headers = { Accept: "application/json" };
+    function csrfHeaders(base) {
+        var headers = base || { Accept: "application/json" };
         var token = $('meta[name="_csrf"]');
         var header = $('meta[name="_csrf_header"]');
         if (token && header && token.content && header.content) {
             headers[header.content] = token.content;
         }
-        return fetch(path, { method: "POST", headers: headers, credentials: "same-origin" })
-            .then(function (response) {
-                return response.json().catch(function () {
-                    return { success: response.ok };
-                });
+        return headers;
+    }
+
+    /**
+     * Sends a state-changing request. A JSON body is optional, and a FormData
+     * body is passed through untouched so the browser sets the multipart
+     * boundary itself.
+     */
+    function apiSend(method, path, body) {
+        var headers = csrfHeaders();
+        var options = { method: method, headers: headers, credentials: "same-origin" };
+        if (body instanceof FormData) {
+            options.body = body;
+        } else if (body !== undefined && body !== null) {
+            headers["Content-Type"] = "application/json";
+            options.body = JSON.stringify(body);
+        }
+        return fetch(path, options).then(function (response) {
+            return response.json().catch(function () {
+                return { success: response.ok };
+            }).then(function (body) {
+                var data = body || {};
+                if (!response.ok) {
+                    throw new Error(data.error || data.message
+                        || ("Request failed with status " + response.status));
+                }
+                return data;
             });
+        });
+    }
+
+    function apiPost(path, body) {
+        return apiSend("POST", path, body);
+    }
+
+    function apiPut(path, body) {
+        return apiSend("PUT", path, body);
+    }
+
+    function apiDelete(path) {
+        return apiSend("DELETE", path);
     }
 
     /* --------------------------------------------------------------- toasts */
@@ -427,6 +476,7 @@
         renderAlerts(data.alerts || []);
         renderEvents(data.events || []);
         renderNamespaces(data.cluster || {});
+        renderConnections(data);
     }
 
     function renderStatusBar(data) {
@@ -862,65 +912,671 @@
 
     /* ------------------------------------------------------------------ logs */
 
-    function openLogModal(title, loader, fileName) {
-        var modal = $("#log-modal");
-        modal.hidden = false;
+    function openLogModal(title, fileName) {
+        stopFollow();
+        $("#log-modal").hidden = false;
         $("#log-title").textContent = title;
         state.logName = fileName;
-        var body = $("#log-body");
-        body.textContent = "Loading…";
-        loader().then(function (text) {
-            state.logText = text || "(empty)";
-            paintLogs();
-        }).catch(function (error) {
-            state.logText = "Could not load logs: " + error.message;
-            paintLogs();
-        });
+        // A filter left over from the last pod would silently hide most of this one.
+        $("#log-search").value = "";
+        $("#log-body").textContent = "Loading…";
+    }
+
+    function closeLogModal() {
+        stopFollow();
+        $("#log-modal").hidden = true;
+        state.logPod = null;
+        showPodLogTools(false);
+    }
+
+    /** Container, tail and follow only make sense for a pod, not for stored logs. */
+    function showPodLogTools(visible) {
+        $("#log-container-field").hidden = !visible;
+        $("#log-tail-field").hidden = !visible;
+        $("#log-follow").hidden = !visible;
+        if (!visible) {
+            $("#log-live").hidden = true;
+        }
+    }
+
+    function setLogText(text) {
+        state.logText = (text === "" || text === null || text === undefined) ? "(empty)" : String(text);
+        paintLogs();
+    }
+
+    /** One compiled needle per repaint rather than one per line. */
+    function searchPattern() {
+        var needle = $("#log-search").value.trim();
+        if (!needle) {
+            return null;
+        }
+        return new RegExp("(" + needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + ")", "ig");
+    }
+
+    function formatLogLine(line, pattern) {
+        var safe = escapeHtml(line);
+        if (pattern) {
+            pattern.lastIndex = 0;
+            safe = safe.replace(pattern, "<mark>$1</mark>");
+        }
+        if (/\b(error|exception|failed|fatal)\b/i.test(line)) {
+            return '<span class="log-error">' + safe + "</span>";
+        }
+        if (/\b(warn|warning)\b/i.test(line)) {
+            return '<span class="log-warn">' + safe + "</span>";
+        }
+        if (/\b(success|started|ready|finished)\b/i.test(line)) {
+            return '<span class="log-ok">' + safe + "</span>";
+        }
+        return safe;
     }
 
     function paintLogs() {
         var body = $("#log-body");
-        var needle = $("#log-search").value.trim();
-        var lines = state.logText.split("\n");
-        var html = lines.map(function (line) {
-            var safe = escapeHtml(line);
-            if (needle) {
-                var pattern = new RegExp("(" + needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + ")", "ig");
-                safe = safe.replace(pattern, "<mark>$1</mark>");
-            }
-            if (/\b(error|exception|failed|fatal)\b/i.test(line)) {
-                return '<span class="log-error">' + safe + "</span>";
-            }
-            if (/\b(warn|warning)\b/i.test(line)) {
-                return '<span class="log-warn">' + safe + "</span>";
-            }
-            if (/\b(success|started|ready|finished)\b/i.test(line)) {
-                return '<span class="log-ok">' + safe + "</span>";
-            }
-            return safe;
+        var pattern = searchPattern();
+        body.innerHTML = String(state.logText).split("\n").map(function (line) {
+            return formatLogLine(line, pattern);
         }).join("\n");
-        body.innerHTML = html;
         body.scrollTop = body.scrollHeight;
     }
 
+    /**
+     * Appends one streamed line, keeping the buffer bounded.
+     *
+     * <p>Appends to the DOM rather than repainting: a chatty pod can produce
+     * hundreds of lines a second, and re-rendering thousands of lines each time
+     * would burn the tab and clear the reader's text selection. A full repaint
+     * happens only when the buffer wraps, which is once every few thousand
+     * lines.</p>
+     */
+    function appendLogLine(line) {
+        var lines = state.logText && state.logText !== "(empty)" ? state.logText.split("\n") : [];
+        lines.push(line);
+
+        var body = $("#log-body");
+        if (lines.length > MAX_LOG_LINES) {
+            // Drop a quarter of the buffer at once so this is rare.
+            state.logText = lines.slice(lines.length - Math.floor(MAX_LOG_LINES * 0.75)).join("\n");
+            paintLogs();
+            return;
+        }
+        state.logText = lines.join("\n");
+        if (!body.firstChild) {
+            paintLogs();
+            return;
+        }
+        // Keep following only if the reader has not scrolled up to read history.
+        var atBottom = body.scrollHeight - body.scrollTop - body.clientHeight < 40;
+        body.insertAdjacentHTML("beforeend", "\n" + formatLogLine(line, searchPattern()));
+        if (atBottom) {
+            body.scrollTop = body.scrollHeight;
+        }
+    }
+
     function openDeploymentLogs(deployment) {
-        openLogModal("logs · deployment/" + deployment.application, function () {
-            return apiGet("/api/deployments/" + encodeURIComponent(deployment.application)
-                + "/logs?namespace=" + encodeURIComponent(deployment.namespace || state.namespace))
-                .then(function (data) {
-                    return data.logs;
-                });
-        }, deployment.application + "-logs.txt");
+        state.logPod = null;
+        openLogModal("logs · deployment/" + deployment.application, deployment.application + "-logs.txt");
+        showPodLogTools(false);
+        apiGet("/api/deployments/" + encodeURIComponent(deployment.application)
+            + "/logs?namespace=" + encodeURIComponent(deployment.namespace || state.namespace))
+            .then(function (data) {
+                setLogText(data.logs);
+            })
+            .catch(function (error) {
+                setLogText("Could not load logs: " + error.message);
+            });
     }
 
     function openPodLogs(pod) {
-        openLogModal("logs · pod/" + pod.name, function () {
-            return apiGet("/api/pods/" + encodeURIComponent(pod.name)
-                + "/logs?namespace=" + encodeURIComponent(pod.namespace || state.namespace))
-                .then(function (data) {
-                    return data.logs;
+        state.logPod = { name: pod.name, namespace: pod.namespace || state.namespace };
+        openLogModal("logs · pod/" + pod.name, pod.name + "-logs.txt");
+        showPodLogTools(true);
+        $("#log-container").dataset.filled = "";
+        // Stays hidden until the read says whether there is a cluster to follow.
+        $("#log-follow").hidden = true;
+        $("#log-follow").disabled = true;
+        loadPodLogs();
+    }
+
+    function podLogQuery() {
+        var pod = state.logPod;
+        var query = "?namespace=" + encodeURIComponent(pod && pod.namespace ? pod.namespace : "")
+            + "&tail=" + encodeURIComponent($("#log-tail").value || "200");
+        var container = $("#log-container").value;
+        if (container) {
+            query += "&container=" + encodeURIComponent(container);
+        }
+        return query;
+    }
+
+    function loadPodLogs() {
+        var pod = state.logPod;
+        if (!pod) {
+            return;
+        }
+        $("#log-body").textContent = "Loading…";
+        apiGet("/api/pods/" + encodeURIComponent(pod.name) + "/logs" + podLogQuery())
+            .then(function (data) {
+                fillContainerOptions(data.containers || []);
+                setLogText(data.logs);
+                // Following needs a live cluster. With demo data there is nothing
+                // to follow, so the button is hidden rather than shown greyed out:
+                // the reason is already in the log body.
+                $("#log-follow").hidden = !data.live;
+                $("#log-follow").disabled = !data.live;
+                $("#log-follow").title = "Stream new lines as they are written";
+            })
+            .catch(function (error) {
+                $("#log-follow").hidden = true;
+                $("#log-follow").disabled = true;
+                setLogText("Could not load logs: " + error.message);
+            });
+    }
+
+    function fillContainerOptions(containers) {
+        var select = $("#log-container");
+        // The count is part of the signature so that "no containers" cannot
+        // collide with the empty reset value and skip filling the list.
+        var signature = containers.length + ":" + containers.join(",");
+        if (select.dataset.filled === signature) {
+            return;
+        }
+        select.dataset.filled = signature;
+        var chosen = select.value;
+        select.innerHTML = "";
+        if (!containers.length) {
+            select.appendChild(optionEl("first container", ""));
+            return;
+        }
+        containers.forEach(function (name) {
+            select.appendChild(optionEl(name, name));
+        });
+        if (chosen && containers.indexOf(chosen) >= 0) {
+            select.value = chosen;
+        }
+    }
+
+    function optionEl(label, value) {
+        var option = el("option", null, label);
+        option.value = value;
+        return option;
+    }
+
+    /* ----------------------------------------------------------- log follow */
+
+    function toggleFollow() {
+        if (state.logStream) {
+            stopFollow();
+            toast("Stopped following");
+            return;
+        }
+        startFollow();
+    }
+
+    function startFollow() {
+        var pod = state.logPod;
+        if (!pod || state.logStream) {
+            return;
+        }
+        state.logText = "";
+        paintLogs();
+
+        var stream = new EventSource("/api/pods/" + encodeURIComponent(pod.name)
+            + "/logs/stream" + podLogQuery(), { withCredentials: true });
+        state.logStream = stream;
+        $("#log-live").hidden = false;
+        $("#log-follow").textContent = "Stop";
+
+        stream.addEventListener("line", function (event) {
+            appendLogLine(event.data);
+        });
+        stream.addEventListener("end", function (event) {
+            appendLogLine("── " + event.data);
+            stopFollow();
+        });
+        stream.addEventListener("error", function (event) {
+            // Two different things arrive as "error". The server sends a named
+            // error event carrying a message; a transport failure arrives with no
+            // data at all. Both stop the follow rather than letting EventSource
+            // silently reconnect, which would replay the tail and staple old lines
+            // onto the live ones.
+            if (event && event.data) {
+                appendLogLine("── " + event.data);
+                stopFollow();
+                toast(event.data, true);
+                return;
+            }
+            stopFollow();
+            if (stream.readyState === EventSource.CLOSED) {
+                appendLogLine("── The log stream was closed. Press Follow to start again.");
+                toast("Log stream closed", true);
+            } else {
+                appendLogLine("── The log stream ended. Press Follow to start again.");
+            }
+        });
+    }
+
+    function stopFollow() {
+        if (state.logStream) {
+            state.logStream.close();
+            state.logStream = null;
+        }
+        var live = $("#log-live");
+        if (live) {
+            live.hidden = true;
+        }
+        var button = $("#log-follow");
+        if (button) {
+            button.textContent = "Follow";
+        }
+    }
+
+    /* ----------------------------------------------------------- connections */
+
+    function renderConnections(data) {
+        var warning = $("#secret-warning");
+        if (warning) {
+            warning.hidden = data.secretsPersistent !== false;
+        }
+        var host = $("#connections-list");
+        if (!host) {
+            return;
+        }
+
+        var incoming = data.connections || [];
+        var key = JSON.stringify(incoming);
+        // A ten-second poll must not tear down a button in the middle of a click,
+        // or throw away a "Testing…" label while the test is still running.
+        if (state.connectionBusy) {
+            return;
+        }
+        if (key === state.connectionsKey && host.firstChild) {
+            return;
+        }
+        state.connections = incoming;
+        state.connectionsKey = key;
+
+        host.innerHTML = "";
+        if (!state.connections.length) {
+            host.appendChild(el("p", "empty", "Nothing connected yet. Add a cluster below and the dashboard "
+                + "stops showing demo data and starts reading yours."));
+            return;
+        }
+        state.connections.forEach(function (connection) {
+            host.appendChild(connectionRow(connection));
+        });
+    }
+
+    function typeLabel(type) {
+        if (type === "KUBERNETES") {
+            return "cluster";
+        }
+        if (type === "JENKINS") {
+            return "jenkins";
+        }
+        return "registry";
+    }
+
+    function connectionRow(connection) {
+        var row = el("div", "conn-row" + (connection.active ? " is-active" : ""));
+
+        var main = el("div", "conn-main");
+        var title = el("div", "conn-title");
+        title.appendChild(el("strong", null, connection.name));
+        title.appendChild(el("span", "tag tag-info", typeLabel(connection.type)));
+        if (connection.active) {
+            title.appendChild(el("span", "tag tag-good", "in use"));
+        }
+        main.appendChild(title);
+
+        var summary = el("code", "mono", connection.summary || "");
+        main.appendChild(summary);
+
+        var meta = el("div", "conn-meta");
+        if (connection.status === "OK") {
+            meta.appendChild(el("span", "tag tag-good", "reachable"));
+        } else if (connection.status === "FAILED") {
+            meta.appendChild(el("span", "tag tag-critical", "unreachable"));
+        } else {
+            meta.appendChild(el("span", "tag tag-neutral", "not tested"));
+        }
+        if (connection.lastCheckedAt) {
+            meta.appendChild(el("span", "muted", "checked " + relativeTime(connection.lastCheckedAt)));
+        }
+        if (connection.namespace) {
+            meta.appendChild(el("span", "muted", "namespace " + connection.namespace));
+        }
+        if (connection.insecureSkipTlsVerify) {
+            meta.appendChild(el("span", "tag tag-warning", "TLS not verified"));
+        }
+        main.appendChild(meta);
+
+        if (connection.status === "FAILED" && connection.error) {
+            main.appendChild(el("p", "conn-error", connection.error));
+        }
+        row.appendChild(main);
+
+        var actions = el("div", "conn-actions");
+        if (!connection.active) {
+            var use = el("button", "btn btn-sm", "Use");
+            use.addEventListener("click", function () {
+                use.disabled = true;
+                state.connectionBusy = true;
+                apiPost("/api/connections/" + connection.id + "/activate")
+                    .then(function () {
+                        toast("Reading from " + connection.name);
+                    })
+                    .catch(function (error) {
+                        use.disabled = false;
+                        toast(error.message, true);
+                    })
+                    .then(function () {
+                        return releaseConnections();
+                    });
+            });
+            actions.appendChild(use);
+        }
+
+        var test = el("button", "btn btn-sm btn-ghost", "Test");
+        test.addEventListener("click", function () {
+            test.disabled = true;
+            test.textContent = "Testing…";
+            state.connectionBusy = true;
+            apiPost("/api/connections/" + connection.id + "/test")
+                .then(function (result) {
+                    toast(result.message, !result.success);
+                })
+                .catch(function (error) {
+                    toast(error.message, true);
+                })
+                .then(function () {
+                    test.disabled = false;
+                    test.textContent = "Test";
+                    return releaseConnections();
                 });
-        }, pod.name + "-logs.txt");
+        });
+        actions.appendChild(test);
+
+        var edit = el("button", "btn btn-sm btn-ghost", "Edit");
+        edit.addEventListener("click", function () {
+            startEditing(connection);
+        });
+        actions.appendChild(edit);
+
+        var remove = el("button", "btn btn-sm btn-ghost", "Remove");
+        remove.addEventListener("click", function () {
+            remove.disabled = true;
+            state.connectionBusy = true;
+            apiDelete("/api/connections/" + connection.id)
+                .then(function () {
+                    toast("Removed " + connection.name);
+                    if (state.editing && state.editing.id === connection.id) {
+                        stopEditing();
+                    }
+                })
+                .catch(function (error) {
+                    remove.disabled = false;
+                    toast(error.message, true);
+                })
+                .then(function () {
+                    return releaseConnections();
+                });
+        });
+        actions.appendChild(remove);
+
+        row.appendChild(actions);
+        return row;
+    }
+
+    /** Lets the list rebuild again, and reloads so the new state is on screen. */
+    function releaseConnections() {
+        state.connectionBusy = false;
+        state.connectionsKey = "";
+        return load(false);
+    }
+
+    /* -------------------------------------------------- editing a connection */
+
+    var SAVE_LABELS = {
+        KUBERNETES: "Save cluster",
+        JENKINS: "Save Jenkins",
+        REGISTRY: "Save registry"
+    };
+
+    var FORM_IDS = {
+        KUBERNETES: "#form-cluster",
+        JENKINS: "#form-jenkins",
+        REGISTRY: "#form-registry"
+    };
+
+    function submitButton(type) {
+        var form = $(FORM_IDS[type]);
+        return form ? form.querySelector('button[type="submit"]') : null;
+    }
+
+    function fill(selector, text) {
+        var node = $(selector);
+        if (node) {
+            node.value = text === null || text === undefined ? "" : text;
+        }
+    }
+
+    function startEditing(connection) {
+        switchTab("connections");
+        state.editing = { id: connection.id, type: connection.type };
+
+        if (connection.type === "KUBERNETES") {
+            setClusterMode(connection.authMode === "KUBECONFIG" ? "KUBECONFIG" : "TOKEN");
+            fill("#cluster-name", connection.name);
+            fill("#cluster-api-url", connection.apiUrl);
+            fill("#cluster-namespace", connection.namespace);
+            fill("#cluster-context", connection.contextName);
+            fill("#cluster-token", "");
+            fill("#cluster-ca", "");
+            $("#cluster-insecure").checked = !!connection.insecureSkipTlsVerify;
+            $("#cluster-token").placeholder = connection.hasSecret
+                ? "leave blank to keep the stored token" : "service account token";
+            $("#cluster-ca").placeholder = connection.hasCaCert
+                ? "leave blank to keep the stored certificate" : "-----BEGIN CERTIFICATE-----";
+            if (connection.authMode === "KUBECONFIG") {
+                offerContexts(connection);
+            }
+        } else if (connection.type === "JENKINS") {
+            fill("#jenkins-name", connection.name);
+            fill("#jenkins-url", connection.baseUrl);
+            fill("#jenkins-user", connection.username);
+            fill("#jenkins-jobs", connection.jobs);
+            fill("#jenkins-token", "");
+            $("#jenkins-token").placeholder = connection.hasSecret
+                ? "leave blank to keep the stored token" : "not the account password";
+        } else {
+            fill("#registry-name", connection.name);
+            fill("#registry-user", connection.username);
+            fill("#registry-repos", connection.repositories);
+            fill("#registry-token", "");
+            $("#registry-token").placeholder = connection.hasSecret
+                ? "leave blank to keep the stored token" : "optional";
+        }
+
+        var button = submitButton(connection.type);
+        if (button) {
+            button.textContent = "Update " + connection.name;
+            button.scrollIntoView({ behavior: "smooth", block: "center" });
+        }
+        toast("Editing " + connection.name + ". Leave a token blank to keep the stored one.");
+    }
+
+    function stopEditing() {
+        var type = state.editing ? state.editing.type : null;
+        state.editing = null;
+        if (!type) {
+            return;
+        }
+        var button = submitButton(type);
+        if (button) {
+            button.textContent = SAVE_LABELS[type] || "Save";
+        }
+    }
+
+    /** Uses the stored kubeconfig to show which contexts can be chosen. */
+    function offerContexts(connection) {
+        apiGet("/api/connections/" + connection.id + "/contexts")
+            .then(function (contexts) {
+                if (contexts && contexts.length) {
+                    $("#cluster-context").placeholder = contexts.join(", ");
+                }
+            })
+            .catch(function () {
+                // the placeholder is a convenience; a failure here is not worth a toast
+            });
+    }
+
+    function setClusterMode(mode) {
+        $$("#cluster-mode .seg-btn").forEach(function (button) {
+            var chosen = button.dataset.mode === mode;
+            button.classList.toggle("is-active", chosen);
+            button.setAttribute("aria-pressed", chosen ? "true" : "false");
+        });
+        $$("#form-cluster [data-mode-panel]").forEach(function (panel) {
+            panel.hidden = panel.dataset.modePanel !== mode;
+        });
+    }
+
+    /**
+     * Saves a connection, then immediately checks it, because a form that says
+     * "saved" while the cluster is unreachable is not much use.
+     */
+    function saveConnection(request, form, button) {
+        if (button) {
+            button.disabled = true;
+        }
+        state.connectionBusy = true;
+        request.then(function (view) {
+            toast("Saved " + view.name);
+            if (form) {
+                form.reset();
+            }
+            stopEditing();
+            return apiPost("/api/connections/" + view.id + "/test").then(function (result) {
+                toast(result.message, !result.success);
+            });
+        }).catch(function (error) {
+            toast(error.message, true);
+        }).then(function () {
+            if (button) {
+                button.disabled = false;
+            }
+            return releaseConnections();
+        });
+    }
+
+    /** POST for a new connection, PUT when one is being edited. */
+    function sendConnection(type, body) {
+        if (state.editing && state.editing.type === type) {
+            return apiPut("/api/connections/" + state.editing.id, body);
+        }
+        return apiPost("/api/connections", body);
+    }
+
+    function value(selector) {
+        var node = $(selector);
+        return node ? node.value.trim() : "";
+    }
+
+    function submitCluster(event) {
+        event.preventDefault();
+        var form = $("#form-cluster");
+        var button = form.querySelector('button[type="submit"]');
+        var active = $("#cluster-mode .seg-btn.is-active");
+        var mode = active ? active.dataset.mode : "TOKEN";
+
+        if (mode === "KUBECONFIG") {
+            var input = $("#cluster-file");
+            var editingCluster = state.editing && state.editing.type === "KUBERNETES";
+            if (!input.files || !input.files.length) {
+                if (!editingCluster) {
+                    toast("Choose a kubeconfig file first", true);
+                    return;
+                }
+                // Editing without re-uploading: keep the stored file, change the rest.
+                saveConnection(sendConnection("KUBERNETES", {
+                    type: "KUBERNETES",
+                    authMode: "KUBECONFIG",
+                    active: true,
+                    name: value("#cluster-name"),
+                    contextName: value("#cluster-context"),
+                    namespace: value("#cluster-namespace"),
+                    insecureSkipTlsVerify: $("#cluster-insecure").checked
+                }), form, button);
+                return;
+            }
+            if (input.files[0].size > 400 * 1024) {
+                toast("That file is far larger than a kubeconfig. Check you picked the right one.", true);
+                return;
+            }
+            var upload = new FormData();
+            upload.append("file", input.files[0]);
+            upload.append("name", value("#cluster-name") || input.files[0].name);
+            upload.append("contextName", value("#cluster-context"));
+            upload.append("namespace", value("#cluster-namespace"));
+            upload.append("insecureSkipTlsVerify", $("#cluster-insecure").checked ? "true" : "false");
+            if (editingCluster) {
+                upload.append("id", state.editing.id);
+            }
+            saveConnection(apiPost("/api/connections/kubeconfig", upload), form, button);
+            return;
+        }
+
+        if (!value("#cluster-api-url")) {
+            toast("An API server URL is required, for example https://10.0.1.20:6443", true);
+            return;
+        }
+        saveConnection(sendConnection("KUBERNETES", {
+            type: "KUBERNETES",
+            authMode: "TOKEN",
+            active: true,
+            name: value("#cluster-name"),
+            apiUrl: value("#cluster-api-url"),
+            secret: value("#cluster-token"),
+            caCert: value("#cluster-ca"),
+            insecureSkipTlsVerify: $("#cluster-insecure").checked,
+            namespace: value("#cluster-namespace")
+        }), form, button);
+    }
+
+    function submitJenkins(event) {
+        event.preventDefault();
+        var form = $("#form-jenkins");
+        if (!value("#jenkins-url")) {
+            toast("A Jenkins URL is required, for example http://10.0.1.15:8080", true);
+            return;
+        }
+        saveConnection(sendConnection("JENKINS", {
+            type: "JENKINS",
+            active: true,
+            name: value("#jenkins-name"),
+            baseUrl: value("#jenkins-url"),
+            username: value("#jenkins-user"),
+            secret: value("#jenkins-token"),
+            jobs: value("#jenkins-jobs")
+        }), form, form.querySelector('button[type="submit"]'));
+    }
+
+    function submitRegistry(event) {
+        event.preventDefault();
+        var form = $("#form-registry");
+        if (!value("#registry-user") || !value("#registry-repos")) {
+            toast("A Docker Hub user and at least one repository are required", true);
+            return;
+        }
+        saveConnection(sendConnection("REGISTRY", {
+            type: "REGISTRY",
+            active: true,
+            name: value("#registry-name"),
+            username: value("#registry-user"),
+            repositories: value("#registry-repos"),
+            secret: value("#registry-token")
+        }), form, form.querySelector('button[type="submit"]'));
     }
 
     function filterPodsByDeployment(deployment) {
@@ -947,6 +1603,11 @@
     /* ------------------------------------------------------------------ tabs */
 
     function switchTab(name) {
+        // The name can come from the URL hash, where anything is possible; an
+        // unknown one would otherwise hide every pane and leave a blank page.
+        if (!TITLES[name]) {
+            name = "overview";
+        }
         $$(".nav-item").forEach(function (item) {
             item.classList.toggle("is-active", item.dataset.tab === name);
         });
@@ -1062,14 +1723,40 @@
             });
         });
 
-        $("#log-close").addEventListener("click", function () {
-            $("#log-modal").hidden = true;
-        });
+        $("#log-close").addEventListener("click", closeLogModal);
         $("#log-modal").addEventListener("click", function (event) {
             if (event.target === $("#log-modal")) {
-                $("#log-modal").hidden = true;
+                closeLogModal();
             }
         });
+        $("#log-follow").addEventListener("click", toggleFollow);
+        $("#log-container").addEventListener("change", function () {
+            if (state.logStream) {
+                stopFollow();
+                startFollow();
+            } else {
+                loadPodLogs();
+            }
+        });
+        $("#log-tail").addEventListener("change", function () {
+            if (state.logStream) {
+                stopFollow();
+                startFollow();
+            } else {
+                loadPodLogs();
+            }
+        });
+
+        // connections
+        $("#form-cluster").addEventListener("submit", submitCluster);
+        $("#form-jenkins").addEventListener("submit", submitJenkins);
+        $("#form-registry").addEventListener("submit", submitRegistry);
+        $$("#cluster-mode .seg-btn").forEach(function (button) {
+            button.addEventListener("click", function () {
+                setClusterMode(button.dataset.mode);
+            });
+        });
+        setClusterMode("TOKEN");
         $("#log-search").addEventListener("input", paintLogs);
         $("#log-wrap").addEventListener("click", function () {
             $("#log-body").classList.toggle("wrap");
@@ -1092,10 +1779,12 @@
 
         document.addEventListener("keydown", function (event) {
             if (event.key === "Escape") {
-                $("#log-modal").hidden = true;
+                closeLogModal();
                 hideTooltip();
             }
         });
+        // A stream left open after the tab closes would hold a thread on the server.
+        window.addEventListener("beforeunload", stopFollow);
         window.addEventListener("scroll", hideTooltip, true);
 
         load(true);

@@ -1423,3 +1423,241 @@ code.mono {
         padding-right: 14px;
     }
 }
+
+/* =============================================================================
+ * Connections page and the live log controls
+ * ========================================================================== */
+
+.stack {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+}
+
+/* segmented control: API token or kubeconfig */
+.seg {
+    display: flex;
+    gap: 4px;
+    padding: 4px;
+    margin: 0 14px;
+    background: var(--surface-2);
+    border: 1px solid var(--line-soft);
+    border-radius: var(--radius-sm);
+}
+
+.seg-btn {
+    flex: 1;
+    padding: 7px 10px;
+    font: inherit;
+    font-size: 12.5px;
+    color: var(--text-2);
+    background: transparent;
+    border: 0;
+    border-radius: 6px;
+    cursor: pointer;
+    transition: background .15s, color .15s;
+}
+
+.seg-btn:hover {
+    color: var(--text-1);
+}
+
+.seg-btn.is-active {
+    color: var(--text-1);
+    background: var(--surface-0);
+    box-shadow: var(--shadow-1);
+}
+
+.conn-form {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 14px;
+}
+
+/* .form-row carries a bottom margin for the auth pages; the flex gap covers it here */
+.conn-form .form-row {
+    margin-bottom: 0;
+}
+
+/* the auth pages style inputs and selects; textareas need the same treatment */
+.form-row textarea {
+    width: 100%;
+    padding: 9px 11px;
+    font-family: var(--mono);
+    font-size: 12px;
+    line-height: 1.5;
+    color: var(--text-1);
+    background: var(--surface-2);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-sm);
+    resize: vertical;
+}
+
+.form-row textarea:focus {
+    outline: none;
+    border-color: var(--accent);
+    background: var(--surface-0);
+}
+
+.form-row input[type="file"] {
+    padding: 7px 9px;
+    font-size: 12.5px;
+    color: var(--text-2);
+    background: var(--surface-2);
+    border: 1px dashed var(--line);
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+}
+
+.form-more {
+    padding: 2px 0;
+    border-top: 1px solid var(--line-soft);
+}
+
+.form-more summary {
+    padding: 8px 0;
+    font-size: 12.5px;
+    color: var(--text-2);
+    cursor: pointer;
+}
+
+.form-more summary:hover {
+    color: var(--text-1);
+}
+
+.form-more[open] summary {
+    color: var(--text-1);
+}
+
+.check {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 0 8px;
+    font-size: 12.5px;
+    color: var(--text-2);
+    cursor: pointer;
+}
+
+.check input {
+    width: 14px;
+    height: 14px;
+    accent-color: var(--accent);
+}
+
+/* saved connections */
+.conn-list {
+    display: flex;
+    flex-direction: column;
+    padding: 6px 14px 14px;
+    gap: 8px;
+}
+
+.conn-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    padding: 12px 14px;
+    background: var(--surface-2);
+    border: 1px solid var(--line-soft);
+    border-radius: var(--radius);
+}
+
+.conn-row.is-active {
+    border-color: var(--accent-soft);
+    background: var(--surface-0);
+}
+
+.conn-main {
+    display: flex;
+    flex: 1;
+    min-width: 0;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.conn-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.conn-title strong {
+    font-size: 13.5px;
+    color: var(--text-1);
+}
+
+.conn-main code {
+    overflow-wrap: anywhere;
+    font-size: 11.5px;
+    color: var(--text-2);
+}
+
+.conn-meta {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    font-size: 11.5px;
+    color: var(--text-3);
+}
+
+.conn-error {
+    margin: 2px 0 0;
+    padding: 8px 10px;
+    font-size: 11.5px;
+    line-height: 1.5;
+    color: var(--text-2);
+    background: var(--surface-3);
+    border-left: 2px solid var(--critical);
+    border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+}
+
+.conn-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+}
+
+/* the kubectl recipe: a code block, not a log console */
+.terminal-static {
+    max-height: none;
+    overflow-x: auto;
+    font-size: 11.5px;
+    line-height: 1.7;
+}
+
+/* log console controls */
+.modal-tools .field-select select {
+    padding: 5px 8px;
+    font-size: 12px;
+}
+
+.modal-tools .tag {
+    flex-shrink: 0;
+}
+
+#tab-connections .banner {
+    margin: 0 0 14px;
+}
+
+@media (max-width: 760px) {
+    .conn-row {
+        flex-direction: column;
+    }
+
+    .conn-actions {
+        width: 100%;
+    }
+
+    .conn-actions .btn {
+        flex: 1;
+    }
+
+    .seg {
+        margin: 0 12px;
+    }
+}
